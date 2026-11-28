@@ -46,6 +46,59 @@ if ($valid -match 'C:\\Users|password|token=|secret|private') {
   throw 'first-agent diagnostic exposed sensitive fixture text'
 }
 
+$detailed = [ordered]@{}
+foreach ($property in $diagnostic.GetEnumerator()) { $detailed[$property.Key] = $property.Value }
+$detailedEvents = [ordered]@{}
+foreach ($property in $events.GetEnumerator()) { $detailedEvents[$property.Key] = $property.Value }
+$detailedFailure = [ordered]@{}
+foreach ($property in $events.nativeFailure.GetEnumerator()) { $detailedFailure[$property.Key] = $property.Value }
+$detailedFailure['failureStage'] = 'runner_backend_setup'
+$detailedFailure['failureType'] = 'TypeError'
+$detailedFailure['nativeErrorCode'] = 'ECONNRESET'
+$detailedEvents['nativeFailure'] = $detailedFailure
+$detailed['events'] = $detailedEvents
+$detailedReceipt = Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputObject $detailed -Compress -Depth 6))
+if ($detailedReceipt -isnot [string]) { throw 'valid detailed native failure diagnostic was rejected' }
+$detailedRoundTrip = ConvertFrom-Json -InputObject $detailedReceipt.Substring($prefix.Length)
+if ($detailedRoundTrip.events.nativeFailure.failureStage -ne 'runner_backend_setup' -or
+  $detailedRoundTrip.events.nativeFailure.failureType -ne 'TypeError' -or
+  $detailedRoundTrip.events.nativeFailure.nativeErrorCode -ne 'ECONNRESET') {
+  throw 'safe detailed native failure fields were not preserved'
+}
+
+$badDetailedCases = @(
+  @{ field = 'failureStage'; value = 'private_path' },
+  @{ field = 'failureType'; value = 'PrivateError' },
+  @{ field = 'nativeErrorCode'; value = 'E_PRIVATE' }
+)
+foreach ($badCase in $badDetailedCases) {
+  $badDetailed = [ordered]@{}
+  foreach ($property in $detailed.GetEnumerator()) { $badDetailed[$property.Key] = $property.Value }
+  $badDetailedEvents = [ordered]@{}
+  foreach ($property in $detailedEvents.GetEnumerator()) { $badDetailedEvents[$property.Key] = $property.Value }
+  $badDetailedFailure = [ordered]@{}
+  foreach ($property in $detailedFailure.GetEnumerator()) { $badDetailedFailure[$property.Key] = $property.Value }
+  $badDetailedFailure[$badCase.field] = $badCase.value
+  $badDetailedEvents['nativeFailure'] = $badDetailedFailure
+  $badDetailed['events'] = $badDetailedEvents
+  if (Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputObject $badDetailed -Compress -Depth 6))) {
+    throw ('unsafe detailed native field was accepted: ' + $badCase.field)
+  }
+}
+
+$partialDetailed = [ordered]@{}
+foreach ($property in $detailed.GetEnumerator()) { $partialDetailed[$property.Key] = $property.Value }
+$partialEvents = [ordered]@{}
+foreach ($property in $detailedEvents.GetEnumerator()) { $partialEvents[$property.Key] = $property.Value }
+$partialFailure = [ordered]@{}
+foreach ($property in $detailedFailure.GetEnumerator()) { $partialFailure[$property.Key] = $property.Value }
+$partialFailure.Remove('failureType')
+$partialEvents['nativeFailure'] = $partialFailure
+$partialDetailed['events'] = $partialEvents
+if (Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputObject $partialDetailed -Compress -Depth 6))) {
+  throw 'partial detailed native failure shape was accepted'
+}
+
 $unavailable = [ordered]@{}
 foreach ($property in $diagnostic.GetEnumerator()) { $unavailable[$property.Key] = $property.Value }
 $unavailable['log'] = [ordered]@{ available = $false; bytes = 0L; safeSignal = $null }
@@ -127,4 +180,4 @@ if (Get-BostanAllowedNativeResourceDiagnostic ($resourcePrefix + '{"totalMemoryG
   throw 'native resource receipt accepted an unexpected field'
 }
 
-Write-Output 'BOSTAN_CI_FIRST_AGENT_RUN_DIAGNOSTIC_PROBE_PASS cases=valid,known_native_code,unavailable_log,extra_field,unsafe_signal,unsafe_native_failure,non_scalar_stage,unsafe_failure_class,bounded_counts,oversized_line,resources,unsafe_resource'
+Write-Output 'BOSTAN_CI_FIRST_AGENT_RUN_DIAGNOSTIC_PROBE_PASS cases=valid,detailed_native_failure,known_native_code,unavailable_log,extra_field,unsafe_signal,unsafe_native_failure,unsafe_native_stage,unsafe_native_type,unsafe_native_error_code,partial_native_failure,non_scalar_stage,unsafe_failure_class,bounded_counts,oversized_line,resources,unsafe_resource'

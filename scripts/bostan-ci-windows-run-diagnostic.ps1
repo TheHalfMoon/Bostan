@@ -62,9 +62,14 @@ function Get-BostanAllowedFirstAgentRunDiagnostic([string]$line) {
     if ($null -ne $nativeFailure) {
       if ($nativeFailure -is [System.Array]) { return $false }
       $failureFields = @('sourceFailureCode','recoveryMode','providerSessionEstablished','providerEventsExist','checkpointExists','safeSignal')
+      $detailedFailureFields = $failureFields + @('failureStage','failureType','nativeErrorCode')
       $failureProperties = @($nativeFailure.PSObject.Properties.Name)
-      if ($failureProperties.Count -ne $failureFields.Count) { return $false }
-      foreach ($field in $failureProperties) { if ($failureFields -cnotcontains [string]$field) { return $false } }
+      if ($failureProperties.Count -ne $failureFields.Count -and $failureProperties.Count -ne $detailedFailureFields.Count) { return $false }
+      $hasDetailedFailure = $failureProperties -ccontains 'failureStage' -or
+        $failureProperties -ccontains 'failureType' -or $failureProperties -ccontains 'nativeErrorCode'
+      if ($hasDetailedFailure -and $failureProperties.Count -ne $detailedFailureFields.Count) { return $false }
+      $allowedFailureProperties = if ($hasDetailedFailure) { $detailedFailureFields } else { $failureFields }
+      foreach ($field in $failureProperties) { if ($allowedFailureProperties -cnotcontains [string]$field) { return $false } }
       $failureCodes = @(
         'native_permission_declined','native_provider_terminal_failed','native_provider_approval_required',
         'native_provider_usage_limit','native_session_cleanup_quarantined','native_adopted_runner_authentication_timeout',
@@ -85,6 +90,31 @@ function Get-BostanAllowedFirstAgentRunDiagnostic([string]$line) {
       }
       if ($null -ne $nativeFailure.safeSignal -and
         ($nativeFailure.safeSignal -isnot [string] -or $allowedSignals -cnotcontains $nativeFailure.safeSignal)) { return $false }
+      if ($hasDetailedFailure) {
+        $allowedFailureStages = @(
+          'attachment_prompt','attachment_prompt_validation','attachment_scope','attachment_staging',
+          'controller_identity','coordinator_claim','native_session_execute','provider_setup',
+          'remote_session_recovery','result_finalize','runner_backend_setup','runner_environment',
+          'runtime_admission','warm_session_retirement','warm_session_wait','wake_context','workspace_validation'
+        )
+        $allowedFailureTypes = @(
+          'AbortError','Error','FetchError','NativeCancellationPendingRecoveryError',
+          'NativeControllerDetachedForRestartError','NativePermissionDeclinedError','NativeProviderTerminalFailure',
+          'NativeResultPendingFinalizationError','NativeSessionCleanupQuarantinedError',
+          'NativeSessionProtocolIntegrityError','PostgresError','RangeError','ReferenceError',
+          'RemoteRunnerRecoveryError','SyntaxError','TypeError','unknown'
+        )
+        $allowedNativeErrorCodes = @(
+          '08001','08006','22P02','23502','23503','23505','23514','40001','40P01','57014',
+          'EACCES','EADDRINUSE','ECONNREFUSED','ECONNRESET','EPIPE','ENOENT','ERR_SOCKET_CLOSED','ETIMEDOUT'
+        )
+        if ($null -ne $nativeFailure.failureStage -and
+          ($nativeFailure.failureStage -isnot [string] -or $allowedFailureStages -cnotcontains $nativeFailure.failureStage)) { return $false }
+        if ($null -ne $nativeFailure.failureType -and
+          ($nativeFailure.failureType -isnot [string] -or $allowedFailureTypes -cnotcontains $nativeFailure.failureType)) { return $false }
+        if ($null -ne $nativeFailure.nativeErrorCode -and
+          ($nativeFailure.nativeErrorCode -isnot [string] -or $allowedNativeErrorCodes -cnotcontains $nativeFailure.nativeErrorCode)) { return $false }
+      }
     }
 
     $logFields = @('available','bytes','safeSignal','jsonLines','errorRecords','recordsWithErrorField','recordsWithCodeField')
@@ -128,6 +158,11 @@ function Get-BostanAllowedFirstAgentRunDiagnostic([string]$line) {
         providerEventsExist = $nativeFailure.providerEventsExist
         checkpointExists = $nativeFailure.checkpointExists
         safeSignal = $nativeFailure.safeSignal
+      }
+      if ($hasDetailedFailure) {
+        $safeNativeFailure['failureStage'] = $nativeFailure.failureStage
+        $safeNativeFailure['failureType'] = $nativeFailure.failureType
+        $safeNativeFailure['nativeErrorCode'] = $nativeFailure.nativeErrorCode
       }
     }
     $safeRecord['events'] = [ordered]@{
