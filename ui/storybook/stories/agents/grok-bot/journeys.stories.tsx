@@ -61,7 +61,7 @@ export const WaitingForAuthorization: Story = { args: { initialStep: 1, saved: t
 export const ConfigureRoutine: Story = { args: { initialStep: 2, saved: true } };
 export const OutboundOnly: Story = { args: { initialStep: 3, outboundOnly: true, saved: true }, play: async ({ canvasElement }) => {
   const page = within(canvasElement.ownerDocument.body);
-  await expect(page.getByText("The routine accepted delivery. Waiting for an authenticated reply to Paperclip.")).toBeVisible();
+  await expect(page.getByText("The routine accepted delivery. Waiting for an authenticated reply to Bostan.")).toBeVisible();
   await expect(page.queryByRole("button", { name: "Done" })).not.toBeInTheDocument();
 } };
 export const IncorrectCredentials: Story = { args: { initialStep: 3, rejected: true, saved: true }, play: async ({ canvasElement }) => {

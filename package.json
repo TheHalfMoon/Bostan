@@ -7,6 +7,7 @@
     "test:bostan-docs": "node --test scripts/bostan-private-docs-entry-gate.test.mjs",
     "check:bostan-ui": "node scripts/bostan-private-ui-brand-gate.mjs",
     "test:bostan-ui": "node --test scripts/bostan-private-ui-brand-gate.test.mjs",
+    "test:bostan-identity": "node --test scripts/bostan-identity-audit.test.mjs",
     "check:bostan-private-preflight": "node scripts/bostan-private-preflight.mjs",
     "test:bostan-private-preflight": "node --test scripts/bostan-private-preflight.test.mjs",
     "test:bostan-admission": "node --test scripts/bostan-private-workflow-admission.test.mjs scripts/bostan-private-preflight.test.mjs scripts/bostan-private-docs-entry-gate.test.mjs scripts/bostan-private-ui-brand-gate.test.mjs",

@@ -1,0 +1,47 @@
+# Bostan Identity Audit
+
+**Status: INCOMPLETE — not release-qualified.** This is an evidence-backed audit in progress, not a claim that all donor identity has been removed.
+
+## Scope and provenance
+
+- Target product and repository: Bostan, `TheHalfMoon/Bostan`.
+- Imported donor: `paperclipai/paperclip` revision `2e38649341815fa7f58195e2fa60e2e89e72e4ce`.
+- Bostan source snapshot: commit `2bedb09cb20a66fbb9725080a97f7358987e54f1`; its tree SHA is `175fab5b9d7697e556455a47ad6d4bd698d3db94`, matching the donor revision's tree.
+- Current donor `master` observed 2026-12-03: `9aaeae40bfd39b234a09659fb429cee5f46eb643`.
+- Bostan's imported snapshot has no shared Git ancestry with donor master. GitHub's compare response is capped at 250 commits and 300 paths; its output is not a complete upstream disposition.
+
+## Verified identity surfaces
+
+| Surface | Evidence | State |
+| --- | --- | --- |
+| CLI package and executable | `cli/package.json` is named `bostan` and exposes `bostan`; `cli/src/index.ts` uses `.name("bostan")`. | Bostan primary name exists. |
+| Desktop UI metadata | Existing UI brand gate checks Bostan title, web manifest, and canonical status artwork. | Partial surface gate only. |
+| GitHub review check | `server/src/services/chat-github-checks.ts` and `chat-github-reviews.ts` currently publish `Paperclip Review`. | Temporary compatibility identifier; branch protections can depend on this exact name. Setup guidance must match it. |
+| CLI package installation/update | `cli/src/commands/install.ts` and `update.ts` still resolve/install `paperclipai` from the public npm registry in their npm modes. | **Unresolved product and supply-chain blocker.** Do not use those modes as a Bostan installation path. |
+| Environment and user data | `cli/src/config/env.ts` still reads `PAPERCLIP_*`; CLI help and legacy config resolution refer to `.paperclip`. | Migration/compatibility work remains. Preserve existing secrets and user data while adding Bostan-first names. |
+| Cloud naming and ownership | Bostan UI copy names Bostan Cloud while configuration uses inherited `PAPERCLIP_CLOUD_API_ORIGIN`. | Operator ownership and endpoint behavior need verification before advertising as Bostan-operated. |
+| Built artifacts | No final installed artifact was inspected in this identity workstream. | Open. |
+
+## Review findings addressed in this workstream
+
+- GitHub setup instructions now name the check that the service actually publishes and explain why its legacy name is retained.
+- The Grok bot Storybook journey now expects the Bostan-facing reply text.
+- A focused prompt regression assertion covers the published check name.
+
+These source changes still require focused and hosted CI verification. They do not complete the install/update, environment, data-path, cloud-ownership, artifact, or full-tree audits.
+
+## Automated identity scan
+
+`scripts/bostan-identity-audit.mjs` scans tracked paths and text content for donor wordmarks, package names, and environment names. It supports explicit artifact paths, reports exact path/line/token findings, applies only path-scoped entries from the JSON exception list, and exits nonzero for unresolved matches. It skips symlinks, binary files, and files larger than 8 MiB, with skip counts in its output.
+
+A full working-tree scan completed on 2026-12-03: 12,738 tracked files, 68,666 token findings, 68 accepted exception matches, and 68,598 unresolved findings. Findings are token/path occurrences, not unique lines or individual code defects. This confirms the donor-reference inventory is substantial and still unresolved; the scan is not a release gate until findings are dispositioned. The detector's 5 unit tests pass on Node 24.19.0. The scan was run against the then-current working tree, not a clean immutable commit, so repeat it against the committed revision before treating these counts as reproducible release evidence.
+
+## Required next gates
+
+1. Add a Bostan-owned install/update source and prevent silent installation from the donor npm package; keep any old installer/data paths readable until a tested migration exists.
+2. Implement Bostan-first environment names with defined precedence and regression coverage for legacy `PAPERCLIP_*` inputs.
+3. Review each remaining first-party string and endpoint, classifying it as renamed, necessary compatibility, required legal/provenance, external-provider identity, or unresolved.
+4. Inspect packaged bundles and installers, website/docs builds, generated manifests, and runtime defaults.
+5. Run independent identity review and all applicable tests on the exact commit.
+
+See [BOSTAN_RENAME_MATRIX.md](./BOSTAN_RENAME_MATRIX.md), [BOSTAN_IDENTITY_EXCEPTIONS.json](./BOSTAN_IDENTITY_EXCEPTIONS.json), and [BOSTAN_UPSTREAM_DISPOSITION.md](./BOSTAN_UPSTREAM_DISPOSITION.md).

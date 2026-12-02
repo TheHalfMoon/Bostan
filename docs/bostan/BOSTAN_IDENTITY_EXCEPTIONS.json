@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "status": "incomplete-review",
+  "exceptions": [
+    {
+      "id": "github-review-check-compatibility",
+      "match": "Paperclip Review",
+      "paths": [
+        "server/src/services/chat-github-checks.ts",
+        "server/src/services/chat-github-reviews.ts",
+        "ui/src/pages/apps/chat/GitHubSetupPrompt.tsx",
+        "ui/src/pages/apps/chat/GitHubSetupPrompt.test.tsx",
+        "docs/bostan/BOSTAN_RENAME_MATRIX.md",
+        "docs/bostan/BOSTAN_IDENTITY_EXCEPTIONS.json"
+      ],
+      "category": "external-integration-compatibility",
+      "reason": "GitHub branch-protection rules can require an exact check-run name. The current producers emit this name, so setup guidance must match it until a deliberate migration preserves existing required checks.",
+      "status": "temporary",
+      "exitCriteria": "Publish and verify the Bostan check name while preserving the old check for protected branches; document an operator migration and add a regression test for both names."
+    },
+    {
+      "id": "legacy-environment-variables",
+      "match": "PAPERCLIP_*",
+      "paths": [
+        "cli/src/config/env.ts"
+      ],
+      "category": "user-configuration-compatibility",
+      "reason": "Existing installations may hold signing secrets under these environment names. Removing the reader before a Bostan-first alias and tested migration would break authentication and invalidate existing credentials.",
+      "status": "temporary",
+      "exitCriteria": "Add BOSTAN_* precedence, keep a secret-safe PAPERCLIP_* fallback, test both variables together and separately, and document the deprecation window."
+    },
+    {
+      "id": "legacy-thinking-asset-url",
+      "match": "paperclip",
+      "paths": [
+        "ui/public/paperclip-thinking.svg"
+      ],
+      "category": "static-asset-compatibility",
+      "reason": "The old static URL is retained as a compatibility alias that serves identical Bostan artwork; the UI brand gate checks that it does not serve donor artwork.",
+      "status": "temporary",
+      "exitCriteria": "Remove the alias only after a verified consumer search and a compatibility window for existing installs."
+    },
+    {
+      "id": "donor-source-provenance",
+      "match": "paperclipai/paperclip",
+      "paths": [
+        "docs/bostan/FOUNDATION_AND_MIGRATION.md",
+        "docs/bostan/BOSTAN_IDENTITY_AUDIT.md",
+        "docs/bostan/BOSTAN_UPSTREAM_DISPOSITION.md",
+        "docs/bostan/BOSTAN_IDENTITY_EXCEPTIONS.json"
+      ],
+      "category": "source-provenance",
+      "reason": "These documents accurately identify the MIT-licensed source donor and pinned import revision. The citation is not a Bostan service endpoint or product claim.",
+      "status": "required"
+    },
+    {
+      "id": "identity-audit-token-catalog",
+      "match": "paperclip",
+      "paths": [
+        "docs/bostan/BOSTAN_IDENTITY_AUDIT.md",
+        "docs/bostan/BOSTAN_RENAME_MATRIX.md",
+        "docs/bostan/BOSTAN_UPSTREAM_DISPOSITION.md",
+        "docs/bostan/BOSTAN_IDENTITY_EXCEPTIONS.json",
+        "scripts/bostan-identity-audit.mjs",
+        "scripts/bostan-identity-audit.test.mjs"
+      ],
+      "category": "audit-metadata",
+      "reason": "These exact audit and detector files quote donor tokens to explain, test, or detect identity remnants; they are not shipped user-facing product surfaces.",
+      "status": "required"
+    }
+  ]
+}
