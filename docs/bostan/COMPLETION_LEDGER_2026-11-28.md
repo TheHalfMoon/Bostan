@@ -24,6 +24,8 @@ The native OpenCode session config was missing the explicit `@ai-sdk/openai-comp
 
 The separate completion-ledger PR's CI run [46902312483](https://github.com/TheHalfMoon/Bostan/actions/runs/46902312483) failed one existing UI test because its token fixture expired on 2026-12-01, before the run on 2026-12-02. The dialog correctly hides expired tokens. The fixture now expires in 2035, and the focused dialog test passed 1/1. Documentation gates and exact-head CI rerun are pending.
 
+The follow-up ledger CI run [46918627087](https://github.com/TheHalfMoon/Bostan/actions/runs/46918627087) completed **FAILURE** on 2026-12-02: `test (server-4)` failed at `server/src/__tests__/login-cleanup-work.test.ts:119`, where the setup-token cleanup worker did not consume the token before the test timeout. The other completed checks passed. This is separate from the UI fixture and ledger changes; no product fix is claimed from this run.
+
 Run [46115222987](https://github.com/TheHalfMoon/Bostan/actions/runs/46115222987), job 140887415573, completed **FAILURE** at 2026-11-28T07:35:22Z. The server build took 11m09s, standard-user PostgreSQL probe 9m34s, packaging 13m55s, and native qualification 39m08s. The pinned Ollama archive was downloaded and verified; Qwen pull exited 0 in 8 seconds, its child closed, and manifest/license checks passed. Post-pull measurements were 15.99 GiB RAM total, 12.04 GiB free, and 22.11 GiB temp disk free. Packaged startup reached `ready`; private health, first-admin bootstrap, and native-agent readiness passed. The first task failed 5s after readiness with `native_session_interrupted` at `preparing`; the bounded event counts showed no harness-ready, session, turn, or provider events. The run log had 8 JSON records and no recognized safe error signal. Graceful shutdown and disposable-profile/Ollama cleanup passed. This narrows the failure to native-session preparation before a provider session starts; it does not identify the cause. No inference, completed task/comment, restart recovery or cost evidence was produced.
 
 Native run [46141357687](https://github.com/TheHalfMoon/Bostan/actions/runs/46141357687) completed **FAILURE** on `dabe465b`. It passed PowerShell 5.1 archive hashing, model archive and manifest/license verification, installed-app startup, private health, first-admin bootstrap, and native-agent readiness. The first task failed in `preparing` with `native_session_interrupted`, with no persisted harness/session/turn/provider events. The API run log had 8 JSON records and no recognized error records; shutdown and temporary-profile cleanup passed. This confirms the failure occurs before provider events but did not identify its source.
@@ -73,13 +75,13 @@ The Codex Security diff-scan launcher rejected the PR #590 range on both attempt
 
 | Gate | Status | Evidence and limit |
 |---|---|---|
-| Hosted source CI | **EXACT HEAD PENDING** | Head `1af8254d` is awaiting CI 46917907526. |
-| Windows installed-app CI | **EXACT HEAD PENDING** | Head `1af8254d` is awaiting CI 46917907526. |
-| Apple Silicon macOS installed-app CI | **EXACT HEAD PENDING** | Head `1af8254d` is awaiting CI 46917907526. |
-| Intel macOS installed-app CI | **EXACT HEAD PENDING** | Head `1af8254d` is awaiting CI 46917907526. |
-| Native Windows installer plus Ollama archive | **PRIOR-HEAD PASS; EXACT HEAD PENDING** | Run 46901966389 verified archive and model setup on `3d50bff0`; run 46917883767 is qualifying `1af8254d`. |
-| Clean standard-user install, startup, auth health and first-admin bootstrap | **PRIOR-HEAD PASS; EXACT HEAD PENDING** | Run 46901966389 passed install, startup, private health, first admin and native-agent readiness; run 46917883767 is queued. |
-| Clean first-agent journey through persisted task completion | **FAILED; EXACT-HEAD QUALIFICATION PENDING** | Run 46901966389 failed before `harness.ready`; provider configuration is corrected on `1af8254d`, pending real installed-app qualification. |
+| Hosted source CI | **IN PROGRESS; ONE SHARD FAILED** | Run 46917907526 on `1af8254d`; `workspaces-a` failed, other completed shards observed so far passed. Await terminal logs and full platform results. |
+| Windows installed-app CI | **IN PROGRESS** | Exact-head run 46917907526. |
+| Apple Silicon macOS installed-app CI | **PENDING IN RUN** | Exact-head run 46917907526. |
+| Intel macOS installed-app CI | **PENDING IN RUN** | Exact-head run 46917907526. |
+| Native Windows installer plus Ollama archive | **PRIOR-HEAD PASS; EXACT HEAD IN PROGRESS** | Run 46901966389 verified archive/model setup on `3d50bff0`; run 46917883767 is qualifying `1af8254d`, but archive/model verification is part of its active qualification step. |
+| Clean standard-user install, startup, auth health and first-admin bootstrap | **PRIOR-HEAD PASS; EXACT HEAD IN PROGRESS** | Run 46901966389 passed these stages; exact-head run 46917883767 has passed packaging and is in the installed-app qualification step. |
+| Clean first-agent journey through persisted task completion | **PRIOR-HEAD FAILED; EXACT HEAD IN PROGRESS** | Run 46901966389 failed before `harness.ready`; exact-head run 46917883767 is executing the packaged installed-app journey with the provider configuration change. |
 | Real local-model inference and successful task execution | **NOT QUALIFIED** | No provider session started; no inference or completed-task evidence exists. |
 | Verified zero-cost execution | **NOT QUALIFIED** | No completed run with real inference and verified provider cost exists. |
 | Persisted result, restart and history recovery after real inference | **NOT QUALIFIED** | No real task result has been persisted or recovered after restart. |
@@ -109,7 +111,7 @@ PR [#584](https://github.com/TheHalfMoon/Bostan/pull/584) remains **OPEN / DRAFT
 
 Commits 67c71397 and 7e70fcd3 bind the local Ollama provider to native agent readiness/execution and surface safe shutdown/profile-cleanup receipts. The reviewed configuration is pinned to loopback port 11434 and qwen2.5-coder:1.5b; no paid or remote fallback was added. Focused tests passed 47/47 across script, adapter and server suites; adapter TypeScript check passed. Independent read-only security review found no introduced security issue.
 
-Native run 46901966389 failed before the first OpenCode harness event; exact-head qualification 46917883767 and CI 46917907526 are queued for `1af8254d`. Do not start duplicate jobs.
+Native run [46917883767](https://github.com/TheHalfMoon/Bostan/actions/runs/46917883767), job 143590856199, passed the standard-user PostgreSQL probe and UI build; packaging completed successfully. Its packaged first-agent step, which includes archive/model verification and installed-app qualification, started at 2026-12-02T16:14:08Z and remains **IN PROGRESS**; no terminal journey receipt is available. CI [46917907526](https://github.com/TheHalfMoon/Bostan/actions/runs/46917907526) remains in progress. Its `workspaces-a` shard failed; other completed shards observed so far passed. Exact failure details are not available until the workflow finishes. Do not start duplicate jobs or update the active native branch before its run is terminal.
 
 The preserved desktop/dist-unpacked-qa/ remains untouched in the primary checkout. Do not start a duplicate build or qualification run.
 
