@@ -6,7 +6,7 @@ are a point-in-time snapshot; update them only when new evidence exists.
 
 ## Executive status
 
-**Overall: NO-GO / NOT COMPLETE.** PR #584 remains OPEN/DRAFT. Its latest remote head is `3d50bff0766d48091712ed8d38ccc492c4949018`.
+**Overall: NO-GO / NOT COMPLETE.** PR #584 remains OPEN/DRAFT. Its latest remote head is `1af8254dfc527d41b9cdc9d6b189b3c80ea9cbf7`.
 
 ### Latest native qualification update
 
@@ -18,7 +18,11 @@ Run [46160278639](https://github.com/TheHalfMoon/Bostan/actions/runs/46160278639
 
 Commits `e538bb0a`, `786300f0` and `06da51d7` add an outer-preparation diagnostic fallback, retry it if the bounded event cannot be persisted, and ensure a failed fallback reports the generic execution stage instead of a stale attachment stage. Focused executor regressions passed, the sanitized QA test passed 23/23, and server TypeScript `tsc --noEmit` passed. The persistence regression deliberately rejects the first diagnostic write and verifies that the fallback is attempted. Exact-head native qualification [46166136056](https://github.com/TheHalfMoon/Bostan/actions/runs/46166136056) is active; exact-head standard CI is pending. Do not start another qualification until they are terminal.
 
-Run [46166136056](https://github.com/TheHalfMoon/Bostan/actions/runs/46166136056) completed **FAILURE** on `06da51d7`. It passed the standard-user PowerShell 5.1 archive integrity fixture, downloaded and verified Ollama/Qwen, passed model license checks, packaged and installed the application, reached `ready`, and passed private health, first-admin and native-agent readiness. The first task again failed with `heartbeat_not_succeeded`; graceful shutdown and disposable-profile cleanup passed. The detailed run diagnostic was absent because the PowerShell 5.1 receipt sanitizer required exactly the older six-field `nativeFailure` shape and rejected the new complete nine-field diagnostic. This is now reproduced from the sanitizer schema and a Windows PowerShell 5.1 probe. Commit `3d50bff0` accepts either exact legacy or detailed shapes, forwards only allowlisted stage/type/code fields, and rejects partial/unknown values. Its PowerShell 5.1 probe and `scripts/bostan-ci-windows-user.test.mjs` passed. Exact-head native run [46901966389](https://github.com/TheHalfMoon/Bostan/actions/runs/46901966389) is active; exact-head CI [46901987497](https://github.com/TheHalfMoon/Bostan/actions/runs/46901987497) is queued. The underlying agent task failure remains undiagnosed pending this run's safe receipt.
+Run [46901966389](https://github.com/TheHalfMoon/Bostan/actions/runs/46901966389), job 143533719695, completed **FAILURE** on `3d50bff0`. Archive verification, Qwen pull/manifest/license checks, installation, private health, first-admin bootstrap and native-agent readiness passed. The first task failed within 5 seconds of assignment with `native_session_interrupted` while the heartbeat was `preparing`; no harness/session/turn/provider events were recorded. The bounded server log had 8 JSON lines and no recognized error record. Graceful shutdown and temporary-profile cleanup passed. This localizes the failure to native session startup before the first harness event, but the actual exception remains unclassified (`Error`, no native error code).
+
+The native OpenCode session config was missing the explicit `@ai-sdk/openai-compatible` provider binding and `/v1` endpoint used by the passing local Ollama preflight. Commit `1af8254d` now writes that binding for Ollama and rejects non-loopback endpoints. Its focused provider-config regression passed 1/1; the full driver suite is not locally runnable on Windows because its existing `.mjs` fake-server fixture fails with `spawn EFTYPE`. Exact-head native qualification [46917883767](https://github.com/TheHalfMoon/Bostan/actions/runs/46917883767) and CI [46917907526](https://github.com/TheHalfMoon/Bostan/actions/runs/46917907526) are queued. The configuration mismatch is a concrete fix target; the prior task exception is not proven to have been caused by it until the exact-head run succeeds through real inference.
+
+The separate completion-ledger PR's CI run [46902312483](https://github.com/TheHalfMoon/Bostan/actions/runs/46902312483) failed one existing UI test because its token fixture expired on 2026-12-01, before the run on 2026-12-02. The dialog correctly hides expired tokens. The fixture now expires in 2035, and the focused dialog test passed 1/1. Documentation gates and exact-head CI rerun are pending.
 
 Run [46115222987](https://github.com/TheHalfMoon/Bostan/actions/runs/46115222987), job 140887415573, completed **FAILURE** at 2026-11-28T07:35:22Z. The server build took 11m09s, standard-user PostgreSQL probe 9m34s, packaging 13m55s, and native qualification 39m08s. The pinned Ollama archive was downloaded and verified; Qwen pull exited 0 in 8 seconds, its child closed, and manifest/license checks passed. Post-pull measurements were 15.99 GiB RAM total, 12.04 GiB free, and 22.11 GiB temp disk free. Packaged startup reached `ready`; private health, first-admin bootstrap, and native-agent readiness passed. The first task failed 5s after readiness with `native_session_interrupted` at `preparing`; the bounded event counts showed no harness-ready, session, turn, or provider events. The run log had 8 JSON records and no recognized safe error signal. Graceful shutdown and disposable-profile/Ollama cleanup passed. This narrows the failure to native-session preparation before a provider session starts; it does not identify the cause. No inference, completed task/comment, restart recovery or cost evidence was produced.
 
@@ -69,13 +73,13 @@ The Codex Security diff-scan launcher rejected the PR #590 range on both attempt
 
 | Gate | Status | Evidence and limit |
 |---|---|---|
-| Hosted source CI | **PRIOR-HEAD PASS; EXACT HEAD PENDING** | Run 46166140761 passed on `06da51d7`; new head `3d50bff0` is awaiting exact-head CI 46901987497. |
-| Windows installed-app CI | **PRIOR-HEAD PASS; EXACT HEAD PENDING** | Run 46166140761 passed on `06da51d7`; new head `3d50bff0` is awaiting CI 46901987497. |
-| Apple Silicon macOS installed-app CI | **PRIOR-HEAD PASS; EXACT HEAD PENDING** | Run 46166140761 passed on `06da51d7`; new head `3d50bff0` is awaiting CI 46901987497. |
-| Intel macOS installed-app CI | **PRIOR-HEAD PASS; EXACT HEAD PENDING** | Run 46166140761 passed on `06da51d7`; new head `3d50bff0` is awaiting CI 46901987497. |
-| Native Windows installer plus Ollama archive | **PRIOR-HEAD PASS; EXACT HEAD IN PROGRESS** | Run 46166136056 downloaded and verified Ollama, pulled Qwen, and verified manifest/license on `06da51d7`; run 46901966389 is qualifying `3d50bff0`. |
-| Clean standard-user install, startup, auth health and first-admin bootstrap | **PRIOR-HEAD PASS; EXACT HEAD IN PROGRESS** | Run 46166136056 reached `ready` and passed private health, first-admin bootstrap, and native-agent readiness; run 46901966389 is active. |
-| Clean first-agent journey through persisted task completion | **FAILED, EXACT-HEAD RETRY ACTIVE** | Run 46166136056 failed with `heartbeat_not_succeeded`; sanitizer schema rejected the expanded event shape. Commits `e538bb0a`–`3d50bff0` add fallback, persistence retry, and PS 5.1-safe forwarding; run 46901966389 is active. |
+| Hosted source CI | **EXACT HEAD PENDING** | Head `1af8254d` is awaiting CI 46917907526. |
+| Windows installed-app CI | **EXACT HEAD PENDING** | Head `1af8254d` is awaiting CI 46917907526. |
+| Apple Silicon macOS installed-app CI | **EXACT HEAD PENDING** | Head `1af8254d` is awaiting CI 46917907526. |
+| Intel macOS installed-app CI | **EXACT HEAD PENDING** | Head `1af8254d` is awaiting CI 46917907526. |
+| Native Windows installer plus Ollama archive | **PRIOR-HEAD PASS; EXACT HEAD PENDING** | Run 46901966389 verified archive and model setup on `3d50bff0`; run 46917883767 is qualifying `1af8254d`. |
+| Clean standard-user install, startup, auth health and first-admin bootstrap | **PRIOR-HEAD PASS; EXACT HEAD PENDING** | Run 46901966389 passed install, startup, private health, first admin and native-agent readiness; run 46917883767 is queued. |
+| Clean first-agent journey through persisted task completion | **FAILED; EXACT-HEAD QUALIFICATION PENDING** | Run 46901966389 failed before `harness.ready`; provider configuration is corrected on `1af8254d`, pending real installed-app qualification. |
 | Real local-model inference and successful task execution | **NOT QUALIFIED** | No provider session started; no inference or completed-task evidence exists. |
 | Verified zero-cost execution | **NOT QUALIFIED** | No completed run with real inference and verified provider cost exists. |
 | Persisted result, restart and history recovery after real inference | **NOT QUALIFIED** | No real task result has been persisted or recovered after restart. |
@@ -101,11 +105,11 @@ The roadmap explicitly retains these unfinished requirements:
 
 ## Engineering packet in progress
 
-PR [#584](https://github.com/TheHalfMoon/Bostan/pull/584) remains **OPEN / DRAFT** at remote head `3d50bff0766d48091712ed8d38ccc492c4949018`.
+PR [#584](https://github.com/TheHalfMoon/Bostan/pull/584) remains **OPEN / DRAFT** at remote head `1af8254dfc527d41b9cdc9d6b189b3c80ea9cbf7`.
 
 Commits 67c71397 and 7e70fcd3 bind the local Ollama provider to native agent readiness/execution and surface safe shutdown/profile-cleanup receipts. The reviewed configuration is pinned to loopback port 11434 and qwen2.5-coder:1.5b; no paid or remote fallback was added. Focused tests passed 47/47 across script, adapter and server suites; adapter TypeScript check passed. Independent read-only security review found no introduced security issue.
 
-Native run 46166136056 failed during first-task execution and exposed a PowerShell receipt-filter mismatch; the current exact-head diagnostic qualification is run 46901966389. Run 46166140761 passed on `06da51d7`; CI for `3d50bff0` is pending as 46901987497. Do not start duplicate jobs.
+Native run 46901966389 failed before the first OpenCode harness event; exact-head qualification 46917883767 and CI 46917907526 are queued for `1af8254d`. Do not start duplicate jobs.
 
 The preserved desktop/dist-unpacked-qa/ remains untouched in the primary checkout. Do not start a duplicate build or qualification run.
 
