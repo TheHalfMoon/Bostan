@@ -1,5 +1,15 @@
 # Bostan Product Completion Ledger — 2026-11-28
 
+## 2026-12-03 — Native-session lifecycle instrumentation update
+
+PR #584 remains OPEN/DRAFT at exact remote head `aca1565b34a50ebf9ba3c2b4fe0bacbdf78a9de5`. This commit adds bounded native-session phase receipts from provider resolution through initial checkpoint persistence and `startTurn()`, plus OpenCode process/session/first-inference lifecycle receipts. Receipts use hashed run correlation IDs and safe classifications; prompts, credentials, authorization headers, and raw provider errors are excluded. Assistant response completion is recorded only after actual assistant content or a tool-call part.
+
+Exact-head Bostan CI run [46972986672](https://github.com/TheHalfMoon/Bostan/actions/runs/46972986672) and Windows Native Agent Qualification run [46972972983](https://github.com/TheHalfMoon/Bostan/actions/runs/46972972983) are both **QUEUED** as of this update. No qualification artifacts or runtime receipts are available yet; no cause has been identified from this commit, and no duplicate run was started.
+
+Local validation was limited by host resource/dependency constraints: syntax transpilation passed for all six changed TypeScript files and `git diff --check` passed before commit. A local Vitest attempt did not produce a passing report because dependencies could not be resolved in the current worktree; full typecheck/build was not run. Independent code review found and prompted corrections to status classification, first-turn inference reporting, runnerd marker forwarding, and response completion criteria; the final reviewer reported no remaining concrete finding. These checks do not replace hosted CI or installed-app qualification.
+
+There is still no evidence of successful real inference, task completion, attributed persisted comment, restart recovery, or verified $0 provider cost. The first-agent acceptance gate remains **NOT QUALIFIED**; overall product status remains **NO-GO / NOT COMPLETE**. Preserve the queued runs and update this ledger with their terminal results and first actual failed/successful phase.
+
 This ledger tracks evidence for approved Bostan scope. Imported features and
 green source CI are not, by themselves, product qualification. Statuses below
 are a point-in-time snapshot; update them only when new evidence exists.
