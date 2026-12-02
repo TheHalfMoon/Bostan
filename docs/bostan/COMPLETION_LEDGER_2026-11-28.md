@@ -6,7 +6,7 @@ are a point-in-time snapshot; update them only when new evidence exists.
 
 ## Executive status
 
-**Overall: NO-GO / NOT COMPLETE.** PR #584 remains OPEN/DRAFT. Its latest remote head is `1af8254dfc527d41b9cdc9d6b189b3c80ea9cbf7`.
+**Overall: NO-GO / NOT COMPLETE.** PR #584 remains OPEN/DRAFT. Its latest remote head is `3d794e55a8af92ef9f448f8401702446c1895d2f`.
 
 ### Latest native qualification update
 
@@ -20,7 +20,7 @@ Commits `e538bb0a`, `786300f0` and `06da51d7` add an outer-preparation diagnosti
 
 Run [46901966389](https://github.com/TheHalfMoon/Bostan/actions/runs/46901966389), job 143533719695, completed **FAILURE** on `3d50bff0`. Archive verification, Qwen pull/manifest/license checks, installation, private health, first-admin bootstrap and native-agent readiness passed. The first task failed within 5 seconds of assignment with `native_session_interrupted` while the heartbeat was `preparing`; no harness/session/turn/provider events were recorded. The bounded server log had 8 JSON lines and no recognized error record. Graceful shutdown and temporary-profile cleanup passed. This localizes the failure to native session startup before the first harness event, but the actual exception remains unclassified (`Error`, no native error code).
 
-The native OpenCode session config was missing the explicit `@ai-sdk/openai-compatible` provider binding and `/v1` endpoint used by the passing local Ollama preflight. Commit `1af8254d` added that binding for Ollama and rejects non-loopback endpoints; its focused provider-config regression passed 1/1. Exact-head native run [46917883767](https://github.com/TheHalfMoon/Bostan/actions/runs/46917883767) nevertheless failed after model setup and packaged-app readiness, at the same pre-session boundary as the previous run. The first task failed with `native_session_interrupted` during `preparing`; zero harness/session/turn/provider events were recorded. The bounded diagnostic still reports generic `Error`, no native error code, and no safe signal. Thus the provider config mismatch is not established as the cause. A local follow-up adds bounded cause-chain code/category classification; its focused regression passed 1/1, but it is not committed or qualified yet. The full OpenCode driver suite remains unavailable locally on Windows because its existing `.mjs` fixture fails with `spawn EFTYPE`.
+The native OpenCode session config was missing the explicit `@ai-sdk/openai-compatible` provider binding and `/v1` endpoint used by the passing local Ollama preflight. Commit `1af8254d` added that binding for Ollama and rejects non-loopback endpoints; its focused provider-config regression passed 1/1. Exact-head native run [46917883767](https://github.com/TheHalfMoon/Bostan/actions/runs/46917883767) nevertheless failed after model setup and packaged-app readiness, at the same pre-session boundary as the previous run. The first task failed with `native_session_interrupted` during `preparing`; zero harness/session/turn/provider events were recorded. The bounded diagnostic reported generic `Error`, no native error code, and no safe signal, so the provider config mismatch is not established as the cause. Follow-up commit `3d794e55` adds bounded cause-chain code/category classification and the stale token-expiry UI fixture correction. Its focused classifier regression passed 1/1 before a formatting-only cleanup; full local typecheck was stopped because the process exhausted available physical memory. Exact-head hosted CI/native qualification for `3d794e55` is pending. The full OpenCode driver suite remains unavailable locally on Windows because its existing `.mjs` fixture fails with `spawn EFTYPE`.
 
 Run 46917883767 verified the pinned 1,618,522,644-byte Ollama archive and SHA-256 `3dd80f6e3a9699f2eadf4ac418f00529cee594df9557541806eda1f1f3f5588a`. The Qwen pull exited 0 in 7 seconds and passed manifest/license verification. After model setup the runner reported 15.99 GiB total RAM, 12.24 GiB free RAM and 19.2 GiB temp disk free. The standard-user install took 147,807ms of the 300,000ms budget. Packaged startup reached `ready`; private health, first-admin and native-agent readiness passed. The first task failed about five seconds later at `native_session_execute`, before any harness or provider event. Graceful shutdown, disposable profile cleanup and task-owned Ollama cleanup passed. There is no real inference, persisted task completion/comment, restart recovery or zero-cost evidence.
 
@@ -77,13 +77,13 @@ The Codex Security diff-scan launcher rejected the PR #590 range on both attempt
 
 | Gate | Status | Evidence and limit |
 |---|---|---|
-| Hosted source CI | **IN PROGRESS; ONE SHARD FAILED** | Run 46917907526 on `1af8254d`; `workspaces-a` failed on the stale token expiry fixture. All other completed checks observed so far passed; Intel macOS installed-app CI is still building. |
-| Windows installed-app CI | **PASS** | Exact-head run 46917907526 passed. |
-| Apple Silicon macOS installed-app CI | **PASS** | Exact-head run 46917907526 passed. |
-| Intel macOS installed-app CI | **IN PROGRESS** | Exact-head run 46917907526. |
-| Native Windows installer plus Ollama archive | **PASS ON EXACT HEAD** | Run 46917883767 verified the pinned archive and extracted Ollama executable, then Qwen pull/manifest/license. |
-| Clean standard-user install, startup, auth health and first-admin bootstrap | **PASS ON EXACT HEAD** | Run 46917883767 passed standard-user install within budget, packaged startup through `ready`, authenticated private health and first-admin bootstrap. |
-| Clean first-agent journey through persisted task completion | **FAILED ON EXACT HEAD** | Run 46917883767 failed during `preparing` with `native_session_interrupted` before the first harness/provider event; cleanup passed. |
+| Hosted source CI | **PRIOR HEAD FAILED ONE SHARD; NEW HEAD PENDING** | Run 46917907526 on `1af8254d` completed with `workspaces-a` failing on the stale token expiry fixture; all other checks, including Windows and both macOS installed-app jobs, passed. Exact head `3d794e55` awaits CI. |
+| Windows installed-app CI | **PASS ON PRIOR HEAD; NEW HEAD PENDING** | Run 46917907526 passed on `1af8254d`. |
+| Apple Silicon macOS installed-app CI | **PASS ON PRIOR HEAD; NEW HEAD PENDING** | Run 46917907526 passed on `1af8254d`. |
+| Intel macOS installed-app CI | **PASS ON PRIOR HEAD; NEW HEAD PENDING** | Run 46917907526 passed on `1af8254d`. |
+| Native Windows installer plus Ollama archive | **PASS ON PRIOR HEAD; NEW HEAD PENDING** | Run 46917883767 verified the pinned archive/extraction and Qwen pull/manifest/license on `1af8254d`; exact head `3d794e55` awaits qualification. |
+| Clean standard-user install, startup, auth health and first-admin bootstrap | **PASS ON PRIOR HEAD; NEW HEAD PENDING** | Run 46917883767 passed these stages on `1af8254d`; exact head `3d794e55` awaits qualification. |
+| Clean first-agent journey through persisted task completion | **FAILED ON PRIOR HEAD; NEW HEAD PENDING** | Run 46917883767 failed during `preparing` with `native_session_interrupted` before the first harness/provider event; cleanup passed. The cause-chain diagnostic correction is on `3d794e55`. |
 | Real local-model inference and successful task execution | **NOT QUALIFIED** | No provider session started; no inference or completed-task evidence exists. |
 | Verified zero-cost execution | **NOT QUALIFIED** | No completed run with real inference and verified provider cost exists. |
 | Persisted result, restart and history recovery after real inference | **NOT QUALIFIED** | No real task result has been persisted or recovered after restart. |
@@ -109,11 +109,11 @@ The roadmap explicitly retains these unfinished requirements:
 
 ## Engineering packet in progress
 
-PR [#584](https://github.com/TheHalfMoon/Bostan/pull/584) remains **OPEN / DRAFT** at remote head `1af8254dfc527d41b9cdc9d6b189b3c80ea9cbf7`.
+PR [#584](https://github.com/TheHalfMoon/Bostan/pull/584) remains **OPEN / DRAFT** at remote head `3d794e55a8af92ef9f448f8401702446c1895d2f`.
 
 Commits 67c71397 and 7e70fcd3 bind the local Ollama provider to native agent readiness/execution and surface safe shutdown/profile-cleanup receipts. The reviewed configuration is pinned to loopback port 11434 and qwen2.5-coder:1.5b; no paid or remote fallback was added. Focused tests passed 47/47 across script, adapter and server suites; adapter TypeScript check passed. Independent read-only security review found no introduced security issue.
 
-Native run [46917883767](https://github.com/TheHalfMoon/Bostan/actions/runs/46917883767), job 143590856199, completed **FAILURE** after 1h05m. It verified the pinned Ollama archive, Qwen model/license and standard-user install; the app passed private health, first-admin and agent readiness. The first task failed during `preparing` before any harness/provider event. Graceful shutdown and disposable profile cleanup passed. The root exception remains unclassified; the local cause-chain diagnostic regression passed 1/1 but needs hosted qualification. CI [46917907526](https://github.com/TheHalfMoon/Bostan/actions/runs/46917907526) remains in progress: Windows and Apple Silicon installed-app jobs passed, while stale UI-token fixture failure remains in `workspaces-a` and Intel macOS packaging is still active. The preserved desktop/dist-unpacked-qa/ remains untouched.
+Native run [46917883767](https://github.com/TheHalfMoon/Bostan/actions/runs/46917883767), job 143590856199, completed **FAILURE** after 1h05m. It verified the pinned Ollama archive, Qwen model/license and standard-user install; the app passed private health, first-admin and agent readiness. The first task failed during `preparing` before any harness/provider event. Graceful shutdown and disposable profile cleanup passed. The root exception remains unclassified; commit `3d794e55` adds bounded cause-chain diagnostics and awaits hosted verification. Prior-head CI [46917907526](https://github.com/TheHalfMoon/Bostan/actions/runs/46917907526) completed with the stale UI token-expiry fixture failure in `workspaces-a`; Windows and both macOS installed-app jobs passed. The preserved desktop/dist-unpacked-qa/ remains untouched.
 
 The preserved desktop/dist-unpacked-qa/ remains untouched in the primary checkout. Do not start a duplicate build or qualification run.
 
