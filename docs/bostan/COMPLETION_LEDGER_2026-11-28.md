@@ -10,6 +10,10 @@ Local validation was limited by host resource/dependency constraints: syntax tra
 
 There is still no evidence of successful real inference, task completion, attributed persisted comment, restart recovery, or verified $0 provider cost. The first-agent acceptance gate remains **NOT QUALIFIED**; overall product status remains **NO-GO / NOT COMPLETE**. Preserve the queued runs and update this ledger with their terminal results and first actual failed/successful phase.
 
+### Completion-ledger CI result and fixture-collision repair
+
+Completion Ledger CI [46974986474](https://github.com/TheHalfMoon/Bostan/actions/runs/46974986474) completed **FAILURE** on `39400acf877e35c04a35bf5591f7a51082c774d0`. Its only failed check was `test (server-4)`, in `server/src/__tests__/grok-bot-routine.test.ts`: PostgreSQL rejected a duplicate `companies.issue_prefix` (`GKcb755c`). The fixture generated company prefixes from only three random bytes (24 bits), so repeated fixture creation could collide against the unique database index. The fixture now derives a 48-bit prefix from its already-generated random user UUID. This is a test-isolation correction; no product behavior or native-qualification result is claimed. Focused Vitest is not available in the current local worktree because its `node_modules` is linked to another checkout with no Vitest link; hosted CI must verify this correction.
+
 This ledger tracks evidence for approved Bostan scope. Imported features and
 green source CI are not, by themselves, product qualification. Statuses below
 are a point-in-time snapshot; update them only when new evidence exists.
