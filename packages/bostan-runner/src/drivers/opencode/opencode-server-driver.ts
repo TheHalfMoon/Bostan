@@ -2268,6 +2268,11 @@ async function startRuntime(input: {
     arguments: unknown;
   }) => Promise<unknown>;
 }): Promise<OpenCodeRuntime> {
+  const [modelProvider, ...modelIdParts] = input.options.model.split("/");
+  const providerModelId = modelIdParts.join("/");
+  const ollamaBaseUrl = modelProvider === "ollama"
+    ? localOllamaOpenAiBaseUrl(input.options.environment?.OLLAMA_HOST)
+    : null;
   const port = await reservePort();
   const password = randomBytes(32).toString("base64url");
   const username = "paperclip";
@@ -2332,8 +2337,6 @@ async function startRuntime(input: {
     externalDirectories[`${root}/**`] = "allow";
   }
   if (instructionRoot) externalDirectories[`${instructionRoot}/**`] = "allow";
-  const [modelProvider, ...modelIdParts] = input.options.model.split("/");
-  const providerModelId = modelIdParts.join("/");
   const providerProxy = modelProvider === "paperclip" && input.options.environment?.PAPERCLIP_AI_PROVIDER_URL
     ? await startOpenCodeProviderProxy(input.options.environment.PAPERCLIP_AI_PROVIDER_URL, input.options.environment.PAPERCLIP_AI_PROVIDER_KEY ?? "", providerModelId, input.options.environment).catch(async error => {
         await bridge.close().catch(() => {});
@@ -2372,6 +2375,9 @@ async function startRuntime(input: {
       // provider instead of silently falling back or rejecting a newer model.
       provider: {
         [modelProvider!]: {
+          ...(ollamaBaseUrl ? {
+            ...localOllamaProviderSettings(ollamaBaseUrl),
+          } : {}),
           ...(modelProvider === "openrouter" ? { options: { headers: OPENROUTER_ATTRIBUTION_HEADERS } } : {}),
           ...(providerProxy ? {
             npm: "@ai-sdk/openai-compatible",
@@ -2947,6 +2953,30 @@ function sanitizedEnvironment(
   return { ...result, ...githubCredentialEnvironment(source ?? {}), ...overrides };
 }
 
+function localOllamaOpenAiBaseUrl(value: string | undefined): string {
+  const endpoint = value ?? "http://127.0.0.1:11434";
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new Error("Native Ollama provider requires a local loopback endpoint");
+  }
+  if (parsed.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(parsed.hostname)
+    || parsed.port !== "11434" || parsed.pathname !== "/" || parsed.search || parsed.hash
+    || parsed.username || parsed.password) {
+    throw new Error("Native Ollama provider requires a local loopback endpoint");
+  }
+  return `${parsed.origin}/v1`;
+}
+
+function localOllamaProviderSettings(baseURL: string) {
+  return {
+    npm: "@ai-sdk/openai-compatible",
+    name: "Ollama (local)",
+    options: { baseURL },
+  };
+}
+
 function sanitizedEnvironmentKeys(): string[] {
   return [
     "PATH",
@@ -3116,7 +3146,12 @@ async function openCodeEventStreamFailure(
   return { kind: "stream_error" };
 }
 
-export const openCodeServerDriverInternals = { parseSse, openCodeEventStreamFailure };
+export const openCodeServerDriverInternals = {
+  parseSse,
+  openCodeEventStreamFailure,
+  localOllamaOpenAiBaseUrl,
+  localOllamaProviderSettings,
+};
 
 class AsyncQueue<T> implements AsyncIterable<T> {
   #items: T[] = [];

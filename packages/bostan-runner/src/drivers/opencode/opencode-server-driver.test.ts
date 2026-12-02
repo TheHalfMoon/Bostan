@@ -2014,6 +2014,21 @@ describe("OpenCodeServerDriver", () => {
     },
   );
 
+  it("configures native Ollama over loopback and rejects remote provider targets", () => {
+    const { localOllamaOpenAiBaseUrl, localOllamaProviderSettings } = openCodeServerDriverInternals;
+    const baseURL = localOllamaOpenAiBaseUrl("http://127.0.0.1:11434");
+    expect(localOllamaProviderSettings(baseURL)).toEqual({
+      npm: "@ai-sdk/openai-compatible",
+      name: "Ollama (local)",
+      options: { baseURL: "http://127.0.0.1:11434/v1" },
+    });
+    for (const endpoint of ["https://provider.example", "http://192.0.2.10:11434", "http://127.0.0.1:11435"]) {
+      expect(() => localOllamaOpenAiBaseUrl(endpoint)).toThrow(
+        "Native Ollama provider requires a local loopback endpoint",
+      );
+    }
+  });
+
   it.skipIf(process.platform === "win32")("allows the selected workspace alias and its canonical path while denying other directories", async () => {
     await chmod(fixture, 0o755);
     const root = await mkdtemp(join(tmpdir(), "paperclip-opencode-workspace-alias-"));
