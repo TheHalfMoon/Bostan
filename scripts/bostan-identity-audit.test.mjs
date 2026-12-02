@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { auditBostanIdentityFiles } from "./bostan-identity-audit.mjs";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { auditBostanIdentityFiles, scanBostanIdentityCheckout } from "./bostan-identity-audit.mjs";
 
 test("finds donor names in source and configuration content", () => {
   const report = auditBostanIdentityFiles([
@@ -62,4 +66,37 @@ test("skips binary and oversized artifacts instead of decoding them as text", ()
   assert.equal(report.binaryFileCount, 1);
   assert.equal(report.oversizedFileCount, 1);
   assert.equal(report.textFileCount, 0);
+});
+
+test("checkout scan enforces size and binary limits and fails closed on missing artifacts", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bostan-identity-scan-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs", "bostan"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "bostan", "BOSTAN_IDENTITY_EXCEPTIONS.json"),
+    JSON.stringify({ schemaVersion: 1, exceptions: [] }));
+  fs.writeFileSync(path.join(root, "source.ts"), "export const name = 'Paperclip';\n");
+  fs.writeFileSync(path.join(root, "binary.dat"), Buffer.from([0, 80, 97, 112, 101, 114, 99, 108, 105, 112]));
+  fs.writeFileSync(path.join(root, "oversized-paperclip.txt"), Buffer.alloc(8 * 1024 * 1024 + 1, 65));
+  fs.mkdirSync(path.join(root, "artifact-directory"));
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  execFileSync("git", ["add", "."], { cwd: root });
+
+  const report = scanBostanIdentityCheckout(root, ["missing-artifact.bin", "artifact-directory"]);
+  assert.equal(report.trackedFileCount, 4);
+  assert.equal(report.textFileCount, 2);
+  assert.equal(report.binaryFileCount, 1);
+  assert.equal(report.oversizedFileCount, 1);
+  assert.equal(report.coverageComplete, false);
+  assert.deepEqual(report.coverageGaps.map(({ path: findingPath, code }) => [findingPath, code]), [
+    ["binary.dat", "BINARY_SKIPPED"],
+    ["oversized-paperclip.txt", "OVERSIZED_SKIPPED"],
+  ]);
+  assert.deepEqual(report.scanErrors.map(({ path: findingPath, code }) => [findingPath, code]), [
+    ["missing-artifact.bin", "ENOENT"],
+    ["artifact-directory", "NOT_REGULAR_FILE"],
+  ]);
+  assert.deepEqual(report.findings.map(({ path: findingPath, source }) => [findingPath, source]), [
+    ["oversized-paperclip.txt", "path"],
+    ["source.ts", "content"],
+  ]);
 });
