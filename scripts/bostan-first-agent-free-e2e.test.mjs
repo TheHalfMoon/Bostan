@@ -300,12 +300,19 @@ test("packaged QA heartbeat diagnostics retain safe phase and provider failure s
   assert.doesNotMatch(JSON.stringify(events), /private|token|output|secret|hidden|Users/);
   const nativeDiagnostic = safeHeartbeatQaEventDiagnostic([{ eventType: "native.failure_diagnostic", payload: { failureDetail: {
     originalFailureCode: "native_session_interrupted", recoveryMode: "ambiguous_state", failureStage: "runner_backend_setup",
-    failureType: "TypeError", nativeErrorCode: "ECONNRESET", message: "private prompt C:\\Users\\secret",
+    failureType: "TypeError", nativeErrorCode: "ECONNRESET", safeSignal: "runtime_process_missing",
+    message: "private prompt C:\\Users\\secret",
   } } }]);
   assert.deepEqual(nativeDiagnostic.nativeFailure, { sourceFailureCode: "native_session_interrupted", recoveryMode: "ambiguous_state",
-    providerSessionEstablished: null, providerEventsExist: null, checkpointExists: null, safeSignal: null,
+    providerSessionEstablished: null, providerEventsExist: null, checkpointExists: null, safeSignal: "runtime_process_missing",
     failureStage: "runner_backend_setup", failureType: "TypeError", nativeErrorCode: "ECONNRESET" });
   assert.doesNotMatch(JSON.stringify(nativeDiagnostic), /private|prompt|secret|Users/);
+  const unsafeNativeSignal = safeHeartbeatQaEventDiagnostic([{ eventType: "native.failure_diagnostic", payload: { failureDetail: {
+    originalFailureCode: "native_session_interrupted", recoveryMode: "ambiguous_state", safeSignal: "private token value",
+    message: "private prompt",
+  } } }]);
+  assert.equal(unsafeNativeSignal.nativeFailure.safeSignal, null);
+  assert.doesNotMatch(JSON.stringify(unsafeNativeSignal), /private|token|value|prompt/);
   assert.deepEqual(safeHeartbeatQaEventDiagnostic(null), { available: false, harnessReady: 0,
     sessionStarted: 0, sessionResumed: 0, turnStarted: 0, turnCompleted: 0, turnFailed: 0,
     turnCancelled: 0, turnInterrupted: 0, providerEvents: 0, providerRpcResults: 0, nativeFailure: null });

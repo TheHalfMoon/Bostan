@@ -196,6 +196,13 @@ export function safeHeartbeatQaEventDiagnostic(events) {
     "warm_session_wait", "wake_context", "workspace_validation"]);
   const nativeErrorCodes = new Set(["08001", "08006", "22P02", "23502", "23503", "23505", "23514", "40001", "40P01",
     "57014", "EACCES", "EADDRINUSE", "ECONNREFUSED", "ECONNRESET", "EPIPE", "ENOENT", "ERR_SOCKET_CLOSED", "ETIMEDOUT"]);
+  // The server emits only these fixed diagnostic signals. Never surface the
+  // provider's raw error message in qualification receipts.
+  const nativeFailureSignals = new Set([
+    "connection_refused", "connection_reset", "operation_timeout", "model_unavailable",
+    "provider_unavailable", "runtime_dependency_missing", "provider_authentication_failed",
+    "provider_configuration_invalid", "runtime_process_missing",
+  ]);
   const signalForFailureCode = new Map([
     ["native_permission_declined", "native_permission_declined"],
     ["native_provider_terminal_failed", "native_provider_terminal_failed"],
@@ -233,6 +240,8 @@ export function safeHeartbeatQaEventDiagnostic(events) {
     const rawMode = detail.recoveryMode;
     const rawMessage = typeof detail.message === "string" ? detail.message.slice(0, 2_000) : "";
     const messageSignal = rawMessage ? safeHeartbeatQaLogDiagnostic(rawMessage).safeSignal : null;
+    const detailSignal = typeof detail.safeSignal === "string" && nativeFailureSignals.has(detail.safeSignal)
+      ? detail.safeSignal : null;
     const sourceFailureCode = typeof rawCode === "string" && failureCodes.has(rawCode) ? rawCode : null;
     nativeFailure = {
       sourceFailureCode,
@@ -240,7 +249,7 @@ export function safeHeartbeatQaEventDiagnostic(events) {
       providerSessionEstablished: typeof detail.providerSessionEstablished === "boolean" ? detail.providerSessionEstablished : null,
       providerEventsExist: typeof detail.providerEventsExist === "boolean" ? detail.providerEventsExist : null,
       checkpointExists: typeof detail.checkpointExists === "boolean" ? detail.checkpointExists : null,
-      safeSignal: messageSignal ?? signalForFailureCode.get(sourceFailureCode) ?? null,
+      safeSignal: messageSignal ?? detailSignal ?? signalForFailureCode.get(sourceFailureCode) ?? null,
       ...(event.eventType === "native.failure_diagnostic" ? {
         failureStage: failureStages.has(detail.failureStage) ? detail.failureStage : null,
         failureType: failureTypes.has(detail.failureType) ? detail.failureType : null,
