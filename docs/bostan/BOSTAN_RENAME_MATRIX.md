@@ -4,8 +4,8 @@ This matrix distinguishes first-party product names from identifiers that must r
 
 | Area | Bostan primary identity | Existing donor identifier | Migration / compatibility decision | Status |
 | --- | --- | --- | --- | --- |
-| CLI command | `bostan` | `paperclipai` command text and old shims remain in CLI code | Keep a compatibility alias only if it dispatches to the same Bostan binary; new docs and generated shims use `bostan`. | Open; inspect all managed/global install paths. |
-| CLI package | `bostan` | npm install/update modes still select `paperclipai` | Do not redirect users to the donor package. Provide a Bostan-owned source/package before enabling distribution modes. | Blocking. |
+| CLI command | `bostan` | Legacy `paperclipai` command text and install shims remain in CLI source/tests | Production install/update gates refuse donor distribution before registry access; explicit Git installs must name a non-donor repository. New docs and generated shims use `bostan`. | Partial; review remaining user-facing messages and shims. |
+| CLI package | `bostan` | Dormant npm code still targets `paperclipai` | Default production paths are blocked by `assertPublishedPackageAllowed`; tests verify the guard runs before network access. Replace dormant code only as part of a reviewed Bostan distribution plan. | No distribution channel; safely refused. |
 | Workspace packages | `@bostan/*` | Inherited scopes may remain in generated metadata and tools | Rename only packages owned by this repository; preserve third-party package scopes and migration readers. | Open; inventory required. |
 | Environment | `BOSTAN_*` | `PAPERCLIP_*` | Bostan names take precedence; legacy names remain read-only fallbacks until data/config migration is tested. Never log secret values. | Open; current CLI helper recognizes legacy names. |
 | Config files | `bostan.config.*` | `.paperclip` and `paperclip.config.*` | New writes use Bostan names; discover and migrate old paths atomically, retaining source data until verification succeeds. | Open. |

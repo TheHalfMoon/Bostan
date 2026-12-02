@@ -17,7 +17,7 @@
 | CLI package and executable | `cli/package.json` is named `bostan` and exposes `bostan`; `cli/src/index.ts` uses `.name("bostan")`. | Bostan primary name exists. |
 | Desktop UI metadata | Existing UI brand gate checks Bostan title, web manifest, and canonical status artwork. | Partial surface gate only. |
 | GitHub review check | `server/src/services/chat-github-checks.ts` and `chat-github-reviews.ts` currently publish `Paperclip Review`. | Temporary compatibility identifier; branch protections can depend on this exact name. Setup guidance must match it. |
-| CLI package installation/update | `cli/src/commands/install.ts` and `update.ts` still resolve/install `paperclipai` from the public npm registry in their npm modes. | **Unresolved product and supply-chain blocker.** Do not use those modes as a Bostan installation path. |
+| CLI package installation/update | The inherited npm install/update implementation still contains `paperclipai` registry code, but production entry points call `assertPublishedPackageAllowed` before any command; tests verify refusal before registry access. Explicit Git installs also reject `paperclipai/*`. | No Bostan npm distribution is available. Default CLI install/update are safely refused; remove or replace the dormant donor implementation only when Bostan distribution is designed. |
 | Environment and user data | `cli/src/config/env.ts` still reads `PAPERCLIP_*`; CLI help and legacy config resolution refer to `.paperclip`. | Migration/compatibility work remains. Preserve existing secrets and user data while adding Bostan-first names. |
 | Cloud naming and ownership | Bostan UI copy names Bostan Cloud while configuration uses inherited `PAPERCLIP_CLOUD_API_ORIGIN`. | Operator ownership and endpoint behavior need verification before advertising as Bostan-operated. |
 | Built artifacts | No final installed artifact was inspected in this identity workstream. | Open. |
@@ -38,7 +38,7 @@ A full working-tree scan completed on 2026-12-03: 12,738 tracked files, 68,666 t
 
 ## Required next gates
 
-1. Add a Bostan-owned install/update source and prevent silent installation from the donor npm package; keep any old installer/data paths readable until a tested migration exists.
+1. When Bostan distribution is authorized, add a Bostan-owned install/update source and replace dormant donor npm code; keep old installer/data paths readable until a tested migration exists.
 2. Implement Bostan-first environment names with defined precedence and regression coverage for legacy `PAPERCLIP_*` inputs.
 3. Review each remaining first-party string and endpoint, classifying it as renamed, necessary compatibility, required legal/provenance, external-provider identity, or unresolved.
 4. Inspect packaged bundles and installers, website/docs builds, generated manifests, and runtime defaults.
