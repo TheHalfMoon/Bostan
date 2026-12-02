@@ -43,6 +43,7 @@ export interface NativeBackendFactoryOptions extends Omit<
   opencodeRuntimeDirectory?: string;
   opencodeEnvironment?: NodeJS.ProcessEnv;
   opencodeCommand?: string;
+  onDiagnostic?: (message: string) => void;
 }
 
 /**
@@ -90,6 +91,7 @@ export function createNativeSessionBackend(
       runtimeDirectory: options.opencodeRuntimeDirectory,
       environment: options.opencodeEnvironment,
       command: options.opencodeCommand,
+      onDiagnostic: options.onDiagnostic,
       runnerInstanceId: options.runnerInstanceId,
       onSpawn: options.onSpawn,
       dynamicTools: options.dynamicTools,

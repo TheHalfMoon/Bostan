@@ -389,11 +389,13 @@ describe("OpenCodeServerDriver", () => {
         return json(true);
       throw new Error(`unexpected OpenCode boundary request ${method} ${url}`);
     };
+    const lifecycleDiagnostics: string[] = [];
     const driver = new OpenCodeServerDriver({
       model: "openrouter/deepseek/deepseek-v4-flash-0731",
       runtimeDirectory: root,
       command: fixture,
       runnerInstanceId: profile.sourceInstanceId,
+      onDiagnostic: (message) => lifecycleDiagnostics.push(message),
       fetch: fetcher,
       environment: {
         PATH: process.env.PATH,
@@ -441,6 +443,21 @@ describe("OpenCodeServerDriver", () => {
     await session.close({ reason: "boundary-golden-test" });
 
     expect(submittedQuestionReply).toEqual({ answers: [["Lossless"]] });
+    const lifecycle = lifecycleDiagnostics
+      .filter((message) => message.startsWith("BOSTAN_NATIVE_PROVIDER_LIFECYCLE "))
+      .map((message) => JSON.parse(message.slice("BOSTAN_NATIVE_PROVIDER_LIFECYCLE ".length)) as { phase: string; outcome: string });
+    expect(lifecycle.map((receipt) => `${receipt.phase}:${receipt.outcome}`)).toEqual(expect.arrayContaining([
+      "provider_process_readiness:started",
+      "provider_process_readiness:completed",
+      "provider_session_opening:started",
+      "provider_session_opening:completed",
+      "provider_session_created:started",
+      "provider_session_created:completed",
+      "first_inference_request:started",
+      "first_inference_request:completed",
+      "first_inference_response:started",
+      "first_inference_response:completed",
+    ]));
     expect(
       events.every(
         (event) =>
@@ -2027,6 +2044,54 @@ describe("OpenCodeServerDriver", () => {
         "Native Ollama provider requires a local loopback endpoint",
       );
     }
+  });
+
+  it("emits bounded lifecycle receipts without provider errors or prompt content", () => {
+    const { reportOpenCodeLifecycle, classifyOpenCodeFailure } = openCodeServerDriverInternals;
+    const diagnostics: string[] = [];
+    reportOpenCodeLifecycle(
+      { onDiagnostic: (message) => diagnostics.push(message) },
+      "0123456789abcdef",
+      "provider_process_readiness",
+      "failed",
+      Date.now() - 8,
+      new Error("HTTP 403 private prompt text Authorization: Bearer secret-value"),
+    );
+    expect(diagnostics).toHaveLength(1);
+    const prefix = "BOSTAN_NATIVE_PROVIDER_LIFECYCLE ";
+    expect(diagnostics[0]?.startsWith(prefix)).toBe(true);
+    const receipt = JSON.parse(diagnostics[0]!.slice(prefix.length)) as Record<string, unknown>;
+    expect(receipt).toMatchObject({
+      schema: "bostan.native-provider-lifecycle.v1",
+      phase: "provider_process_readiness",
+      outcome: "failed",
+      correlationId: "0123456789abcdef",
+      failureClass: "permission_denied",
+      cancellationState: "not_observed",
+    });
+    expect(receipt.elapsedMs).toEqual(expect.any(Number));
+    expect(diagnostics[0]).not.toMatch(/private prompt|Authorization|secret-value/);
+    expect(classifyOpenCodeFailure(new Error("request timed out"))).toBe("timeout");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("disk write failed"), { code: "EIO" }))).toBe("storage_failure");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("write failed"), { code: "ENOSPC" }))).toBe("storage_failure");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("allocation failed"), { code: "ENOMEM" }))).toBe("resource_exhaustion");
+    expect(classifyOpenCodeFailure(new Error("HTTP 502 bad gateway"))).toBe("protocol_error");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("denied"), { code: "EACCES" }))).toBe("permission_denied");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("provider exited"), { code: "ECONNRESET" }))).toBe("process_exit");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("operation aborted"), { name: "AbortError" }))).toBe("cancelled");
+    reportOpenCodeLifecycle(
+      { onDiagnostic: (message) => diagnostics.push(message) },
+      "0123456789abcdef",
+      "provider_process_readiness",
+      "failed",
+      Date.now() - 3,
+      new Error("provider_process_exited exitCode=7 signal=SIGTERM"),
+    );
+    expect(JSON.parse(diagnostics[1]!.slice(prefix.length))).toMatchObject({
+      failureClass: "process_exit",
+      exitCode: 7,
+      processSignal: "SIGTERM",
+    });
   });
 
   it.skipIf(process.platform === "win32")("allows the selected workspace alias and its canonical path while denying other directories", async () => {

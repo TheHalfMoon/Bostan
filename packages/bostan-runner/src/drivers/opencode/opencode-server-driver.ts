@@ -365,6 +365,7 @@ export class OpenCodeServerDriver implements HarnessDriver {
     snapshot: PersistedHarnessSession | null,
   ): Promise<HarnessSession> {
     const cwd = validateWorkspace(input.workingDirectory);
+    const correlationId = createHash("sha256").update(input.runId).digest("hex").slice(0, 16);
     const root = sessionRoot(
       this.#options.runtimeDirectory,
       input.normalizedSessionId,
@@ -381,7 +382,12 @@ export class OpenCodeServerDriver implements HarnessDriver {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       let session: OpenCodeHarnessSession | null = null;
       let runtime: OpenCodeRuntime | null = null;
+      const readinessStartedAt = Date.now();
+      let sessionOpenStartedAt = 0;
+      let sessionCreationStartedAt = 0;
+      let sessionOpenCompleted = false;
       try {
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_process_readiness", "started", readinessStartedAt);
         runtime = await startRuntime({
           options: this.#options,
           root,
@@ -393,7 +399,10 @@ export class OpenCodeServerDriver implements HarnessDriver {
             return session.dispatchTool(call);
           },
         });
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_process_readiness", "completed", readinessStartedAt);
         const fetcher = this.#options.fetch ?? globalThis.fetch;
+        sessionOpenStartedAt = Date.now();
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_opening", "started", sessionOpenStartedAt);
         let providerSessionId =
           snapshot?.providerSessionId ?? snapshot?.driverSessionId ?? null;
         if (providerSessionId !== null) {
@@ -413,6 +422,10 @@ export class OpenCodeServerDriver implements HarnessDriver {
           if (!providerSessionId)
             throw new Error("OpenCode session creation omitted its id");
         }
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_opening", "completed", sessionOpenStartedAt);
+        sessionOpenCompleted = true;
+        sessionCreationStartedAt = Date.now();
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_created", "started", sessionCreationStartedAt);
         session = new OpenCodeHarnessSession({
           runtime,
           fetcher,
@@ -435,12 +448,21 @@ export class OpenCodeServerDriver implements HarnessDriver {
             CODEX_SKILLLESS_BASE_INSTRUCTIONS,
           dynamicToolHandler: this.#options.dynamicToolHandler,
           completionFeedback: this.#options.completionFeedback,
+          onDiagnostic: this.#options.onDiagnostic,
           snapshot,
           now: this.#options.now ?? (() => new Date()),
         });
         session.startEventPump();
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_created", "completed", sessionCreationStartedAt);
         return session;
       } catch (error) {
+        if (runtime === null) {
+          reportOpenCodeLifecycle(this.#options, correlationId, "provider_process_readiness", "failed", readinessStartedAt, error, input.signal?.aborted ?? false);
+        } else if (!sessionOpenCompleted) {
+          reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_opening", "failed", sessionOpenStartedAt || readinessStartedAt, error, input.signal?.aborted ?? false);
+        } else {
+          reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_created", "failed", sessionCreationStartedAt || readinessStartedAt, error, input.signal?.aborted ?? false);
+        }
         lastError = error;
         await runtime?.close({ finalizeTrace: false });
         if (attempt === 3 || !retryableOpenCodeStartupError(error)) {
@@ -526,6 +548,12 @@ class OpenCodeHarnessSession implements HarnessSession {
   #lastNonTerminalToolSourceSeq = 0;
   #usage: Record<string, unknown> | null = null;
   readonly #conversationMode: "task" | "prepared";
+  readonly #correlationId: string;
+  readonly #onDiagnostic?: (message: string) => void;
+  #firstInferenceResponseRecorded = false;
+  #firstInferenceRequestStartedAt = 0;
+  #firstInferenceTurnId: string | null = null;
+  #firstInferenceResponseStartedAt = 0;
   #sendFullContext: boolean;
   #closed = false;
   #completionSettlement: Promise<void> | null = null;
@@ -545,12 +573,15 @@ class OpenCodeHarnessSession implements HarnessSession {
     systemInstructions: string;
     dynamicToolHandler?: DynamicToolHandler;
     completionFeedback?: OpenCodeCompletionFeedback;
+    onDiagnostic?: (message: string) => void;
     snapshot: PersistedHarnessSession | null;
     now: () => Date;
   }) {
     this.#runtime = input.runtime;
     this.#fetch = input.fetcher;
     this.#runId = input.runId;
+    this.#correlationId = createHash("sha256").update(input.runId).digest("hex").slice(0, 16);
+    this.#onDiagnostic = input.onDiagnostic;
     this.#sourceSequence = 0;
     this.#normalizedSessionId = input.normalizedSessionId;
     this.#providerSessionId = input.providerSessionId;
@@ -667,6 +698,8 @@ class OpenCodeHarnessSession implements HarnessSession {
       throw new Error("Per-turn OpenCode reasoning is supported only for OpenRouter models");
     }
     const turnId = `turn-${randomBytes(12).toString("hex")}`;
+    const isFirstInferenceTurn = this.#firstInferenceTurnId === null;
+    if (isFirstInferenceTurn) this.#firstInferenceTurnId = turnId;
     this.#streamingParts.clear();
     this.#activeTurnId = turnId;
     this.#emit("turn.submitted", {
@@ -686,11 +719,23 @@ class OpenCodeHarnessSession implements HarnessSession {
           message: input.message.text,
         })
       : input.message.text;
-    await api(
-      this.#fetch,
-      this.#runtime,
-      `/session/${encodeURIComponent(this.#providerSessionId)}/prompt_async`,
-      {
+    const inferenceRequestStartedAt = Date.now();
+    if (isFirstInferenceTurn && this.#firstInferenceRequestStartedAt === 0) {
+      this.#firstInferenceRequestStartedAt = inferenceRequestStartedAt;
+    }
+    const lifecycleOptions: Pick<OpenCodeServerDriverOptions, "onDiagnostic"> = {
+      onDiagnostic: this.#onDiagnostic,
+    };
+    if (isFirstInferenceTurn) {
+      reportOpenCodeLifecycle(lifecycleOptions, this.#correlationId, "first_inference_request", "started", inferenceRequestStartedAt);
+      this.#startFirstInferenceResponseObservation();
+    }
+    try {
+      await api(
+        this.#fetch,
+        this.#runtime,
+        `/session/${encodeURIComponent(this.#providerSessionId)}/prompt_async`,
+        {
         method: "POST",
         body: JSON.stringify({
           // OpenCode 1.18's PromptPayload carries the provider and model at the
@@ -712,8 +757,18 @@ class OpenCodeHarnessSession implements HarnessSession {
           system: this.#systemInstructions,
           parts: [{ type: "text", text: prompt }],
         }),
-      },
-    );
+        },
+      );
+      if (isFirstInferenceTurn) {
+        reportOpenCodeLifecycle(lifecycleOptions, this.#correlationId, "first_inference_request", "completed", inferenceRequestStartedAt);
+      }
+    } catch (error) {
+      if (isFirstInferenceTurn) {
+        reportOpenCodeLifecycle(lifecycleOptions, this.#correlationId, "first_inference_request", "failed", inferenceRequestStartedAt, error, this.#abort.signal.aborted);
+        this.#finishFirstInferenceResponse(error, this.#abort.signal.aborted);
+      }
+      throw error;
+    }
     this.#sendFullContext = false;
     return { turnId };
   }
@@ -731,6 +786,35 @@ class OpenCodeHarnessSession implements HarnessSession {
       this.#runtime,
       `/session/${encodeURIComponent(this.#providerSessionId)}/abort`,
       { method: "POST" },
+    );
+  }
+
+  #startFirstInferenceResponseObservation(): void {
+    if (this.#firstInferenceResponseStartedAt !== 0) return;
+    this.#firstInferenceResponseStartedAt = Date.now();
+    reportOpenCodeLifecycle(
+      { onDiagnostic: this.#onDiagnostic },
+      this.#correlationId,
+      "first_inference_response",
+      "started",
+      this.#firstInferenceResponseStartedAt,
+    );
+  }
+
+  #finishFirstInferenceResponse(error?: unknown, cancelled = false): void {
+    if (
+      this.#firstInferenceResponseRecorded ||
+      this.#firstInferenceResponseStartedAt === 0
+    ) return;
+    this.#firstInferenceResponseRecorded = true;
+    reportOpenCodeLifecycle(
+      { onDiagnostic: this.#onDiagnostic },
+      this.#correlationId,
+      "first_inference_response",
+      error === undefined ? "completed" : "failed",
+      this.#firstInferenceResponseStartedAt,
+      error,
+      cancelled,
     );
   }
 
@@ -974,6 +1058,10 @@ class OpenCodeHarnessSession implements HarnessSession {
     // closing the provider or the event stream, rather than reject after acceptance.
     await this.#completionSettlement;
     if (this.#closed) return;
+    this.#finishFirstInferenceResponse(
+      new Error("OpenCode session closed before the first inference response."),
+      true,
+    );
     this.#closed = true;
     this.#abort.abort();
     // Settle whatever is still pending, including a request whose turn
@@ -1490,6 +1578,13 @@ class OpenCodeHarnessSession implements HarnessSession {
   #failActiveTurnOnStreamLoss(failure: OpenCodeEventStreamFailure): void {
     const turnId = this.#activeTurnId;
     if (!turnId || this.#terminalTurns.has(turnId)) return;
+    if (turnId === this.#firstInferenceTurnId) {
+      this.#finishFirstInferenceResponse(
+        new Error(failure.kind === "server_exited"
+          ? "OpenCode provider process exited before an inference response."
+          : "OpenCode event stream failed before an inference response."),
+      );
+    }
     this.#settlePendingRuntimeRequestsForTurn(turnId);
     this.#emit(
       "turn.failed",
@@ -1682,7 +1777,14 @@ class OpenCodeHarnessSession implements HarnessSession {
         this.#streamingParts.set(text(part.id), part);
       }
       const role = this.#messageRoles.get(messageId);
-      if (role === "assistant") this.#emitAssistantPart(part, owningTurnId);
+      if (role === "assistant") {
+        if (
+          owningTurnId === this.#firstInferenceTurnId &&
+          this.#firstInferenceResponseStartedAt > 0 &&
+          isInferenceResponsePart(part)
+        ) this.#finishFirstInferenceResponse();
+        this.#emitAssistantPart(part, owningTurnId);
+      }
       else if (role === undefined) {
         const pending = this.#pendingMessageParts.get(messageId) ?? [];
         // Text deltas are cumulative by this point. Keep the newest snapshot
@@ -1717,8 +1819,14 @@ class OpenCodeHarnessSession implements HarnessSession {
         const pending = this.#pendingMessageParts.get(messageId) ?? [];
         this.#pendingMessageParts.delete(messageId);
         if (role === "assistant")
-          for (const part of pending)
+          for (const part of pending) {
+            if (
+              owningTurnId === this.#firstInferenceTurnId &&
+              this.#firstInferenceResponseStartedAt > 0 &&
+              isInferenceResponsePart(part)
+            ) this.#finishFirstInferenceResponse();
             this.#emitAssistantPart(part, owningTurnId);
+          }
       }
       const tokens = record(info.tokens);
       if (
@@ -1756,6 +1864,11 @@ class OpenCodeHarnessSession implements HarnessSession {
           text(record(properties.status).type) === "idle")) &&
       turnId
     ) {
+      if (turnId === this.#firstInferenceTurnId && !this.#firstInferenceResponseRecorded) {
+        this.#finishFirstInferenceResponse(
+          new Error("OpenCode protocol completed the first turn without an assistant response."),
+        );
+      }
       const fingerprint = canonicalJson({
         status: "completed",
         semanticResult: this.#resultFingerprint,
@@ -1798,6 +1911,9 @@ class OpenCodeHarnessSession implements HarnessSession {
         // Settle any request this turn never answered before the terminal
         // event, so a consumer that stops reading at that terminal event
         // still observes the settlement.
+        if (turnId === this.#firstInferenceTurnId) {
+          this.#finishFirstInferenceResponse(new Error("OpenCode cancelled the first inference turn."), true);
+        }
         this.#settlePendingRuntimeRequestsForTurn(turnId);
         this.#emit(
           "turn.cancelled",
@@ -1831,6 +1947,11 @@ class OpenCodeHarnessSession implements HarnessSession {
       // Settle any request this turn never answered before the terminal
       // event, so a consumer that stops reading at that terminal event still
       // observes the settlement.
+      if (turnId === this.#firstInferenceTurnId) {
+        this.#finishFirstInferenceResponse(
+          properties.error ?? new Error("OpenCode session failed before an inference response."),
+        );
+      }
       this.#settlePendingRuntimeRequestsForTurn(turnId);
       this.#emit(
         "turn.failed",
@@ -2833,6 +2954,82 @@ function retryableOpenCodeStartupError(error: unknown): boolean {
   );
 }
 
+type OpenCodeLifecyclePhase =
+  | "provider_process_readiness"
+  | "provider_session_opening"
+  | "provider_session_created"
+  | "first_inference_request"
+  | "first_inference_response";
+
+function isInferenceResponsePart(part: Record<string, unknown>): boolean {
+  const type = typeof part.type === "string" ? part.type : "";
+  if (type === "text" || type === "reasoning") {
+    return typeof part.text === "string" && part.text.length > 0;
+  }
+  return type === "tool" || type === "tool-call" || type === "tool_call";
+}
+
+function reportOpenCodeLifecycle(
+  options: Pick<OpenCodeServerDriverOptions, "onDiagnostic">,
+  correlationId: string,
+  phase: OpenCodeLifecyclePhase,
+  outcome: "started" | "completed" | "failed",
+  startedAt: number,
+  error?: unknown,
+  cancelled = false,
+): void {
+  const failureClass = cancelled ? "cancelled" : error === undefined ? undefined : classifyOpenCodeFailure(error);
+  const errorText = error === undefined ? "" : String(error).slice(0, 2_048);
+  const exitCodeMatch = /exitCode=(null|-?\d{1,3})\b/.exec(errorText);
+  const signalMatch = /signal=(null|SIG[A-Z0-9]{1,12})\b/.exec(errorText);
+  const receipt = {
+    schema: "bostan.native-provider-lifecycle.v1",
+    phase,
+    outcome,
+    elapsedMs: Math.max(0, Date.now() - startedAt),
+    correlationId,
+    cancellationState: cancelled || failureClass === "cancelled" ? "cancelled" : "not_observed",
+    ...(exitCodeMatch ? { exitCode: exitCodeMatch[1] === "null" ? null : Number(exitCodeMatch[1]) } : {}),
+    ...(signalMatch ? { processSignal: signalMatch[1] } : {}),
+    ...(failureClass ? { failureClass } : {}),
+  };
+  try {
+    options.onDiagnostic?.(`BOSTAN_NATIVE_PROVIDER_LIFECYCLE ${JSON.stringify(receipt)}`);
+  } catch {
+    // Diagnostics must not alter provider startup or inference.
+  }
+}
+
+function classifyOpenCodeFailure(error: unknown): string {
+  const chain = [error];
+  const seen = new Set<object>();
+  for (let index = 0; index < chain.length && index < 4; index += 1) {
+    const current = chain[index];
+    if (current && typeof current === "object") {
+      if (seen.has(current)) break;
+      seen.add(current);
+      const cause = (current as { cause?: unknown }).cause;
+      if (cause !== undefined) chain.push(cause);
+    }
+  }
+  const values = chain.map((value) => {
+    if (typeof value === "string") return value.slice(0, 512);
+    if (value && typeof value === "object") {
+      const record = value as { name?: unknown; code?: unknown; message?: unknown };
+      return `${String(record.name ?? "")} ${String(record.code ?? "")} ${String(record.message ?? "")}`.slice(0, 512);
+    }
+    return String(value).slice(0, 512);
+  });
+  if (values.some((value) => /AbortError|CanceledError|ABORT_ERR/i.test(value))) return "cancelled";
+  if (values.some((value) => /ENOMEM|out of memory|allocation failed/i.test(value))) return "resource_exhaustion";
+  if (values.some((value) => /EACCES|EPERM|permission denied|access is denied|unauthorized|forbidden|HTTP 40[13]/i.test(value))) return "permission_denied";
+  if (values.some((value) => /ETIMEDOUT|timeout|timed out/i.test(value))) return "timeout";
+  if (values.some((value) => /ECONNREFUSED|ECONNRESET|EPIPE|provider[_ ]process[_ ]exited|process exited|exitCode=/i.test(value))) return "process_exit";
+  if (values.some((value) => /HTTP [45]\d\d|protocol|invalid response|event stream|SSE/i.test(value))) return "protocol_error";
+  if (values.some((value) => /ENOSPC|database|postgres|sqlite|checkpoint|storage|EIO/i.test(value))) return "storage_failure";
+  return "unknown";
+}
+
 async function waitForHealth(
   baseUrl: string,
   authHeader: string,
@@ -3151,6 +3348,8 @@ export const openCodeServerDriverInternals = {
   openCodeEventStreamFailure,
   localOllamaOpenAiBaseUrl,
   localOllamaProviderSettings,
+  reportOpenCodeLifecycle,
+  classifyOpenCodeFailure,
 };
 
 class AsyncQueue<T> implements AsyncIterable<T> {

@@ -8733,6 +8733,7 @@ async function executePaperclipNativeSessionWithinScope(
     },
   );
   let native: Awaited<ReturnType<typeof executeNativeSession>>;
+  const nativeStartupReceipts: Array<Record<string, unknown>> = [];
   let releaseGoalController: (() => void) | null = null;
   const releaseRegisteredGoalController = () => {
     // The controller is assigned from the asynchronous onSession callback.
@@ -9048,6 +9049,19 @@ async function executePaperclipNativeSessionWithinScope(
         trace.activate(runnerSessionStartupScope);
         const result = await trace.run(runnerSessionStartupScope, () =>
           executeNativeSession({
+            onStartupDiagnostic: (receipt) => {
+              if (nativeStartupReceipts.length < 32) {
+                nativeStartupReceipts.push({ ...receipt });
+              }
+              try {
+                void input.onLog?.(
+                  "stderr",
+                  `[bostan-native] ${JSON.stringify(receipt)}\n`,
+                );
+              } catch {
+                // Log sinks cannot block session startup.
+              }
+            },
             resumeInterruptedTurn: input.restartRecovery?.kind === "resume_dead_runner",
             getFreshSessionHandoff: input.getFreshSessionHandoff,
             onSessionAdmission: async () => {
@@ -9073,6 +9087,13 @@ async function executePaperclipNativeSessionWithinScope(
                 observability: input.observability,
                 environment: input.runnerEnvironment,
                 onSpawn: input.onSpawn,
+                onDiagnostic: (message) => {
+                  if (!message.startsWith("BOSTAN_NATIVE_PROVIDER_LIFECYCLE ")) return;
+                  void input.onLog?.(
+                    "stderr",
+                    `[bostan-native] ${message.slice(0, 1_024)}\n`,
+                  );
+                },
                 opencodeEnvironment: resolveNativeProviderEnvironment(input.execution.provider, input.runnerEnvironment),
                 acpxEnvironment: resolveNativeProviderEnvironment(input.execution.provider, input.runnerEnvironment),
                 opencodeRuntimeDirectory: resolve(
@@ -9534,6 +9555,7 @@ async function executePaperclipNativeSessionWithinScope(
             providerSessionEstablished: null,
             providerEventsExist: null,
             checkpointExists: null,
+            startupPhases: nativeStartupReceipts.slice(-32),
             ...safeFailureDiagnostic,
           },
         },
@@ -13527,6 +13549,14 @@ async function createRunnerdBackendWithinSessionClaim(
         environment: effectiveRunnerEnvironment,
         observability: input.observability,
         onDiagnostic: (message) => {
+          if (runnerExecution.provider.kind === "opencode") {
+            if (!message.startsWith("BOSTAN_NATIVE_PROVIDER_LIFECYCLE ")) return;
+            void input.onLog?.(
+              "stderr",
+              `[bostan-native] ${message.slice(0, 1_024)}\n`,
+            );
+            return;
+          }
           void input.onLog?.(
             "stderr",
             `[paperclip-runner] runnerd diagnostic: ${redactSensitiveText(message).slice(-4_096)}\n`,
