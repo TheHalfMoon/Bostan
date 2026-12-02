@@ -9446,13 +9446,43 @@ describe("native session bounded recovery", () => {
   });
 
   it("exposes only allowlisted native failure diagnostics", () => {
-    expect(safeNativeSessionFailureDiagnostic(
-      Object.assign(new TypeError("private prompt C:\\Users\\secret"), { code: "ECONNRESET" }),
-      "runner_backend_setup",
-    )).toEqual({ failureStage: "runner_backend_setup", failureType: "TypeError", nativeErrorCode: "ECONNRESET" });
-    expect(safeNativeSessionFailureDiagnostic(
-      Object.assign(new Error("private"), { code: "PRIVATE_CODE" }), "private_stage",
-    )).toEqual({ failureStage: "provider_setup", failureType: "Error", nativeErrorCode: null });
+    expect(
+      safeNativeSessionFailureDiagnostic(
+        Object.assign(new TypeError("private prompt C:\\Users\\secret"), { code: "ECONNRESET" }),
+        "runner_backend_setup",
+      ),
+    ).toEqual({
+      failureStage: "runner_backend_setup",
+      failureType: "TypeError",
+      nativeErrorCode: "ECONNRESET",
+      safeSignal: "connection_reset",
+    });
+    expect(
+      safeNativeSessionFailureDiagnostic(
+        Object.assign(new Error("private"), { code: "PRIVATE_CODE" }),
+        "private_stage",
+      ),
+    ).toEqual({
+      failureStage: "provider_setup",
+      failureType: "Error",
+      nativeErrorCode: null,
+      safeSignal: null,
+    });
+    const wrappedFetchFailure = new TypeError("fetch failed");
+    wrappedFetchFailure.cause = Object.assign(new Error("request failed for http://127.0.0.1"), {
+      code: "ECONNREFUSED",
+    });
+    expect(
+      safeNativeSessionFailureDiagnostic(wrappedFetchFailure, "native_session_execute"),
+    ).toEqual({
+      failureStage: "native_session_execute",
+      failureType: "TypeError",
+      nativeErrorCode: "ECONNREFUSED",
+      safeSignal: "connection_refused",
+    });
+    const privateProviderError = new Error("invalid API key for secret-token-value");
+    expect(safeNativeSessionFailureDiagnostic(privateProviderError, "provider_setup").safeSignal)
+      .toBe("provider_authentication_failed");
   });
 
   it.each([

@@ -6505,16 +6505,63 @@ const NATIVE_FAILURE_CODES = new Set([
 ]);
 
 export function safeNativeSessionFailureDiagnostic(error: unknown, stage: string) {
+  const chain: unknown[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && !seen.has(current); depth += 1) {
+    seen.add(current);
+    chain.push(current);
+    current = record(current).cause;
+  }
   const name = error instanceof Error ? error.name : "";
-  const errorCode = record(error).code;
+  const errorCode = chain.map((entry) => record(entry).code).find(
+    (code): code is string => typeof code === "string" && NATIVE_FAILURE_CODES.has(code),
+  );
+  const messages = chain.map((entry) =>
+    entry instanceof Error ? entry.message.slice(0, 512) : "",
+  );
+  const safeSignal = safeNativeFailureSignal(messages, errorCode);
   return {
     failureStage: NATIVE_FAILURE_STAGES.has(stage) ? stage : "provider_setup",
     failureType: NATIVE_FAILURE_TYPES.has(name) ? name : "unknown",
-    nativeErrorCode:
-      typeof errorCode === "string" && NATIVE_FAILURE_CODES.has(errorCode)
-        ? errorCode
-        : null,
+    nativeErrorCode: errorCode ?? null,
+    safeSignal,
   };
+}
+
+function safeNativeFailureSignal(
+  messages: string[],
+  errorCode: string | undefined,
+): string | null {
+  const message = messages.join("\n").slice(0, 2048);
+  if (errorCode === "ECONNREFUSED" || /ECONNREFUSED|connection refused/i.test(message)) {
+    return "connection_refused";
+  }
+  if (errorCode === "ECONNRESET" || /ECONNRESET|connection reset/i.test(message)) {
+    return "connection_reset";
+  }
+  if (errorCode === "ETIMEDOUT" || /ETIMEDOUT|timed? ?out|timeout/i.test(message)) {
+    return "operation_timeout";
+  }
+  if (/model.{0,48}(not found|does not exist|unavailable)|(?:not found|unavailable).{0,48}model/i.test(message)) {
+    return "model_unavailable";
+  }
+  if (/provider.{0,48}(not found|unknown|unavailable)|(?:not found|unknown).{0,48}provider/i.test(message)) {
+    return "provider_unavailable";
+  }
+  if (/cannot find package|module not found|failed to resolve.{0,48}(package|module)/i.test(message)) {
+    return "runtime_dependency_missing";
+  }
+  if (/unauthorized|invalid api key|status(?: code)?\s*401/i.test(message)) {
+    return "provider_authentication_failed";
+  }
+  if (/invalid.{0,32}(url|base.?url)|unsupported.{0,32}protocol/i.test(message)) {
+    return "provider_configuration_invalid";
+  }
+  if (/ENOENT|spawn.{0,48}(not found|failed)/i.test(message)) {
+    return "runtime_process_missing";
+  }
+  return null;
 }
 
 const NATIVE_CLEANUP_OPERATOR_RECOVERY_MESSAGE =
