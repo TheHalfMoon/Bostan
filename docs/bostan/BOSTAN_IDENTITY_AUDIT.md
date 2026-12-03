@@ -28,13 +28,13 @@
 - The Grok bot Storybook journey now expects the Bostan-facing reply text.
 - A focused prompt regression assertion covers the published check name.
 
-These source changes still require focused and hosted CI verification. They do not complete the install/update, environment, data-path, cloud-ownership, artifact, or full-tree audits.
+The identity scanner and UI prompt tests passed locally. The CLI secret-alias Vitest is added but could not run in this isolated worktree because workspace dependencies are absent; exact-head hosted CI must verify it. These changes do not complete the general install/update, environment, data-path, cloud-ownership, artifact, or full-tree audits.
 
 ## Automated identity scan
 
 `scripts/bostan-identity-audit.mjs` scans tracked paths and text content for donor wordmarks, package names, and environment names. It supports explicit artifact paths, reports exact path/line/token findings, applies only path-scoped entries from the JSON exception list, and exits nonzero for unresolved matches or incomplete coverage. It skips tracked symlinks, binary files, and files larger than 8 MiB, records coverage gaps and skip counts, and does not read files above the size bound. A requested missing, unreadable, directory, or symlink artifact is recorded as a scan error and makes coverage incomplete.
 
-A bounded working-tree scan completed on 2026-12-03: 12,738 tracked files; 12,556 text files; 182 binary files skipped; zero oversized files, symlinks, or scan errors; 182 coverage gaps; 68,763 token/path findings; 74 accepted exception matches; and 68,689 unresolved findings. Findings are token/path occurrences, not unique lines or individual code defects. The scan exits nonzero because both unresolved identity debt and binary coverage gaps remain. The 6 scanner tests pass on Node 24.19.0. Repeat the scan against the final exact source commit and disposition every finding before release qualification.
+A bounded working-tree scan completed on 2026-12-03 before the secret-alias change: 12,738 tracked files; 12,556 text files; 182 binary files skipped; zero oversized files, symlinks, or scan errors; 182 coverage gaps; 68,763 token/path findings; 74 accepted exception matches; and 68,689 unresolved findings. Findings are token/path occurrences, not unique lines or individual code defects. The scan exits nonzero because both unresolved identity debt and binary coverage gaps remain. The 6 scanner tests pass on Node 24.19.0. Repeat the scan against the exact final source commit and disposition every finding before release qualification.
 
 ## Required next gates
 
