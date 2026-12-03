@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolvePaperclipInstanceRootForAdapter } from "./server-utils.js";
+import { resolveBostanInstanceRootForAdapter } from "./server-utils.js";
 import {
   captureDirectorySnapshot,
   directorySnapshotSha256,
@@ -712,7 +712,7 @@ describe("workspace restore merge", () => {
 
       // Resolved with no `env` argument, so it reads `process.env` exactly the way
       // the real instance root does — unaffected by the explicit `env` above.
-      const realInstanceRoot = resolvePaperclipInstanceRootForAdapter();
+      const realInstanceRoot = resolveBostanInstanceRootForAdapter();
       const realLockPath = path.join(realInstanceRoot, "locks", "directory-merge", `${lockKey}.lock`);
 
       await withDirectoryMergeLock(targetDir, async () => undefined, env);
@@ -737,7 +737,7 @@ describe("workspace restore merge", () => {
 
         // The independent, no-caller-env resolution of "PAPERCLIP_HOME set,
         // PAPERCLIP_INSTANCE_ID unset" — the expected default instance id.
-        const expectedInstanceRoot = resolvePaperclipInstanceRootForAdapter({ homeDir: explicitHome, env: {} });
+        const expectedInstanceRoot = resolveBostanInstanceRootForAdapter({ homeDir: explicitHome, env: {} });
         const expectedLockRootDir = path.join(expectedInstanceRoot, "locks", "directory-merge");
         const wrongInstanceLockRootDir = path.join(explicitHome, "instances", "wrong-instance", "locks", "directory-merge");
 
@@ -769,7 +769,7 @@ describe("workspace restore merge", () => {
 
         // The independent, no-caller-env resolution of "neither variable set" —
         // the expected fallback root under the mocked home directory.
-        const expectedInstanceRoot = resolvePaperclipInstanceRootForAdapter({ env: {} });
+        const expectedInstanceRoot = resolveBostanInstanceRootForAdapter({ env: {} });
         const expectedLockRootDir = path.join(expectedInstanceRoot, "locks", "directory-merge");
 
         await withDirectoryMergeLock(targetDir, async () => undefined, {});

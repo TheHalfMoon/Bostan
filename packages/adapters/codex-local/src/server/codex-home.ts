@@ -5,7 +5,7 @@ import type { AdapterExecutionContext } from "@bostan/adapter-utils";
 import type { SandboxManagedRuntimeAssetProvision } from "@bostan/adapter-utils/sandbox-managed-runtime";
 import { shellQuote } from "@bostan/adapter-utils/ssh";
 import { buildCodexAuthInboundProvision, CODEX_AUTH_MERGE_EXTRACT_SCRIPT_NAME } from "./codex-auth-merge-scripts.js";
-import { resolvePaperclipInstanceRootForAdapter } from "@bostan/adapter-utils/server-utils";
+import { resolveBostanInstanceRootForAdapter } from "@bostan/adapter-utils/server-utils";
 import { isCodexAuthCachePath, readSubscriptionAccountId } from "./codex-auth-cache.js";
 
 const TRUTHY_ENV_RE = /^(1|true|yes|on)$/i;
@@ -170,7 +170,7 @@ export function resolveManagedCodexHomeDir(
   env: NodeJS.ProcessEnv,
   companyId?: string,
 ): string {
-  const instanceRoot = resolvePaperclipInstanceRootForAdapter({
+  const instanceRoot = resolveBostanInstanceRootForAdapter({
     homeDir: nonEmpty(env.PAPERCLIP_HOME) ?? undefined,
     instanceId: nonEmpty(env.PAPERCLIP_INSTANCE_ID) ?? undefined,
     env,
@@ -193,7 +193,7 @@ export function isManagedCodexHomePath(
   homePath: string,
 ): boolean {
   if (!companyId) return false;
-  const instanceRoot = resolvePaperclipInstanceRootForAdapter({
+  const instanceRoot = resolveBostanInstanceRootForAdapter({
     homeDir: nonEmpty(env.PAPERCLIP_HOME) ?? undefined,
     instanceId: nonEmpty(env.PAPERCLIP_INSTANCE_ID) ?? undefined,
     env,

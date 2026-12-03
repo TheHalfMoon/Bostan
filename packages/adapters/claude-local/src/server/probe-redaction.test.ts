@@ -26,10 +26,10 @@ vi.mock("@bostan/adapter-utils/server-utils", async () => {
   );
   return {
     ...actual,
-    resolvePaperclipInstanceRootForAdapter: (...args: unknown[]) => {
+    resolveBostanInstanceRootForAdapter: (...args: unknown[]) => {
       if (resolveInstanceRoot.throwError) throw resolveInstanceRoot.throwError;
       return (
-        actual.resolvePaperclipInstanceRootForAdapter as (...a: unknown[]) => string
+        actual.resolveBostanInstanceRootForAdapter as (...a: unknown[]) => string
       )(...args);
     },
   };

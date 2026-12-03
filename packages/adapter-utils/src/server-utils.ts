@@ -178,7 +178,7 @@ const MATERIALIZED_SKILL_SENTINEL = ".paperclip-materialized-skill.json";
 const MATERIALIZED_SKILL_LOCK_OWNER = "owner.json";
 const MATERIALIZED_SKILL_LOCK_STALE_MS = 30_000;
 
-export function resolvePaperclipInstanceRootForAdapter(
+export function resolveBostanInstanceRootForAdapter(
   input: {
     homeDir?: string;
     instanceId?: string;
@@ -187,6 +187,9 @@ export function resolvePaperclipInstanceRootForAdapter(
 ): string {
   return resolveBostanInstanceRoot(input);
 }
+
+/** Compatibility export for existing adapter integrations. */
+export { resolveBostanInstanceRootForAdapter as resolvePaperclipInstanceRootForAdapter };
 
 export const DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE = [
   "You are agent {{agent.id}} ({{agent.name}}).",
