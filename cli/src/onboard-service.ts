@@ -262,7 +262,7 @@ export async function handleOnboardService(
     return false;
   }
   if (shim.installedNow) {
-    deps.success("Installed the managed Bostan payload and command shim for the service.");
+    deps.success("Installed the command shim for the service.");
   }
 
   await detection.manager.install({ startNow: true, startOnLogin: true });

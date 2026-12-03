@@ -448,10 +448,8 @@ export async function onboard(opts: OnboardOptions): Promise<void> {
     const envFilePath = resolveAgentJwtEnvFile(configPath);
     if (jwtSecret.created) {
       p.log.success(`Created ${pc.cyan("BOSTAN_AGENT_JWT_SECRET")} in ${pc.dim(envFilePath)}`);
-    } else if (process.env.PAPERCLIP_AGENT_JWT_SECRET?.trim()) {
-      p.log.info("Using existing Bostan agent JWT secret (BOSTAN_AGENT_JWT_SECRET or legacy PAPERCLIP_AGENT_JWT_SECRET)");
     } else {
-      p.log.info(`Using existing Bostan agent JWT secret in ${pc.dim(envFilePath)}`);
+      p.log.info("Using an existing Bostan agent JWT secret");
     }
     const toolActionSigningSecret = ensureToolActionSigningSecret(configPath);
     if (toolActionSigningSecret.created) {
@@ -688,10 +686,8 @@ export async function onboard(opts: OnboardOptions): Promise<void> {
   const envFilePath = resolveAgentJwtEnvFile(configPath);
   if (jwtSecret.created) {
     p.log.success(`Created ${pc.cyan("BOSTAN_AGENT_JWT_SECRET")} in ${pc.dim(envFilePath)}`);
-  } else if (process.env.PAPERCLIP_AGENT_JWT_SECRET?.trim()) {
-    p.log.info("Using existing Bostan agent JWT secret (BOSTAN_AGENT_JWT_SECRET or legacy PAPERCLIP_AGENT_JWT_SECRET)");
   } else {
-    p.log.info(`Using existing Bostan agent JWT secret in ${pc.dim(envFilePath)}`);
+    p.log.info("Using an existing Bostan agent JWT secret");
   }
   const toolActionSigningSecret = ensureToolActionSigningSecret(configPath);
   if (toolActionSigningSecret.created) {
