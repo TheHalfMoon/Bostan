@@ -77,8 +77,8 @@ describe("GitHub setup prompt", () => {
   });
 
   it("uses the active review check name and calls out its compatibility status", () => {
-    expect(githubSetupPrompt).toContain("`Paperclip Review` compatibility check");
-    expect(githubSetupPrompt).toContain("current `Paperclip Review` compatibility check");
+    expect(githubSetupPrompt).toContain("**Paperclip Review** compatibility check");
+    expect(githubSetupPrompt).toContain("current **Paperclip Review** compatibility check");
     expect(githubSetupPrompt).not.toContain("stable Bostan Review check");
   });
 
