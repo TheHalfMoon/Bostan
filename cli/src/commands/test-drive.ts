@@ -451,7 +451,7 @@ export async function testDriveCommand(
       // Auto-created directories are private to this process. Explicitly reused
       // directories retain the normal guard against an already-managed instance.
       skipServiceManagerCheck: !options.dataDir?.trim(),
-      introLabel: "paperclipai test-drive",
+      introLabel: "bostan test-drive",
       afterStart: async (server) => {
         const api = dependencies.createApi(server.apiUrl);
         const result = await bootstrapTestDrive({

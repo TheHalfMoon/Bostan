@@ -103,7 +103,7 @@ export async function handoffToOnboardedService(
   if (!runtime) {
     deps.warn(
       `The background service started, but the dashboard is not ready yet. ` +
-        `Open ${dashboardUrl} after checking \`paperclipai service logs\`.`,
+        `Open ${dashboardUrl} after checking \`bostan service logs\`.`,
     );
     return;
   }
@@ -181,7 +181,7 @@ export async function ensureServiceShim(options: { installIfMissing?: boolean } 
         installedNow: false,
         reason:
           `this build reports version ${packageVersion}, which is not an installable release; ` +
-          "run `paperclipai install` (or `paperclipai install --repo <repo> --ref <ref>` for source builds) first",
+          "this build has no qualified managed installer; install Bostan from an approved distribution first",
       };
     }
   } catch (error) {
@@ -235,7 +235,7 @@ export async function handleOnboardService(
   const canPrompt = options.yes !== true && deps.isInteractive();
   if (!explicitlyRequested && !canPrompt) {
     deps.info(
-      "Background service not installed. Use `paperclipai onboard --install-service` or `paperclipai service install` to opt in.",
+      "Background service not installed. Rerun `bostan onboard --install-service` or `bostan service install` after installing Bostan from a supported distribution.",
     );
     return false;
   }
@@ -257,12 +257,12 @@ export async function handleOnboardService(
   if (!shim.ok) {
     deps.warn(
       `Background service not installed: ${shim.reason ?? "the managed install could not be completed"}. ` +
-        "Run `paperclipai install`, then `paperclipai service install`.",
+        "Install Bostan from a supported distribution, then retry the Bostan service setup.",
     );
     return false;
   }
   if (shim.installedNow) {
-    deps.success("Installed the managed paperclipai payload and command shim for the service.");
+    deps.success("Installed the managed Bostan payload and command shim for the service.");
   }
 
   await detection.manager.install({ startNow: true, startOnLogin: true });

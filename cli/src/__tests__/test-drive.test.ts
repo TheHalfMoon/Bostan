@@ -545,7 +545,7 @@ describe("test-drive foreground lifecycle", () => {
       bind: "loopback",
       installService: false,
       skipServiceManagerCheck: true,
-      introLabel: "paperclipai test-drive",
+      introLabel: "bostan test-drive",
     });
     expect(events).toEqual(["listening", "initialized", "browser"]);
   });

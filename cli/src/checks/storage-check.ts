@@ -36,7 +36,7 @@ export function storageCheck(config: BostanConfig, configPath?: string): CheckRe
       status: "fail",
       message: "S3 storage requires non-empty bucket and region",
       canRepair: false,
-      repairHint: "Run `paperclipai configure --section storage`",
+      repairHint: "Run `bostan configure --section storage`",
     };
   }
 

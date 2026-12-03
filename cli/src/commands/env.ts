@@ -37,7 +37,7 @@ function defaultStorageBaseDir(): string {
 }
 
 export async function envCommand(opts: { config?: string }): Promise<void> {
-  p.intro(pc.bgCyan(pc.black(" paperclip env ")));
+  p.intro(pc.bgCyan(pc.black(" bostan env ")));
 
   const configPath = resolveConfigPath(opts.config);
   let config: BostanConfig | null = null;
@@ -185,7 +185,7 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
 
   const rows: EnvVarRow[] = [
     {
-      key: "PAPERCLIP_AGENT_JWT_SECRET",
+      key: "BOSTAN_AGENT_JWT_SECRET",
       value: jwtEnv ?? jwtFile ?? "",
       source: jwtSource,
       required: true,

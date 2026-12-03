@@ -55,10 +55,10 @@ export function registerConnectCommand(program: Command): void {
 
 async function connectWizard(opts: ConnectOptions) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error("`paperclipai connect` is interactive. For scripts, pass --api-base/--api-key or use context set/token commands.");
+    throw new Error("`bostan connect` is interactive. For scripts, pass --api-base/--api-key or use `bostan context set` or token commands.");
   }
 
-  p.intro(pc.bgCyan(pc.black(" paperclipai connect ")));
+  p.intro(pc.bgCyan(pc.black(" bostan connect ")));
 
   const context = readContext(opts.context);
   const resolvedProfile = resolveProfile(context, opts.profile);
@@ -77,7 +77,7 @@ async function connectWizard(opts: ConnectOptions) {
     apiBase,
     requestedAccess: "board",
     requestedCompanyId: opts.companyId ?? resolvedProfile.profile.companyId ?? null,
-    command: "paperclipai connect",
+    command: "bostan connect",
   });
   const boardApi = new PaperclipApiClient({ apiBase, apiKey: boardLogin.token });
   const companies = (await boardApi.get<Company[]>("/api/companies")) ?? [];
@@ -241,7 +241,7 @@ function buildExports(input: {
   const escaped = (value: string) => value.replace(/'/g, "'\"'\"'");
   return [
     `export PAPERCLIP_API_URL='${escaped(input.apiBase)}'`,
-    input.companyId ? `export PAPERCLIP_COMPANY_ID='${escaped(input.companyId)}'` : null,
+    input.companyId ? `export BOSTAN_COMPANY_ID='${escaped(input.companyId)}'` : null,
     input.agentId ? `export PAPERCLIP_AGENT_ID='${escaped(input.agentId)}'` : null,
     `export ${input.envName}='${escaped(input.token)}'`,
   ].filter((line): line is string => Boolean(line)).join("\n");
