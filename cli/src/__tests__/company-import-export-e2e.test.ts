@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -15,6 +15,7 @@ import { createStoredZipArchive } from "./helpers/zip.js";
 import { removeTestHome } from "../../../tests/helpers/remove-test-home.js";
 
 const execFileAsync = promisify(execFile);
+const tsxPreloadUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 type ServerProcess = ReturnType<typeof spawn>;
 
 async function getAvailablePort(): Promise<number> {
@@ -224,7 +225,7 @@ async function runCliJson<T>(
   // The full CLI source no longer has a root `pnpm paperclipai` script (the
   // private `bostan` script is the restricted preview); run it directly, the
   // same way this suite starts the server below.
-  const cliArgs = ["--import", createRequire(import.meta.url).resolve("tsx"), path.join(repoRoot, "cli/src/index.ts"), ...args];
+  const cliArgs = ["--import", tsxPreloadUrl, path.join(repoRoot, "cli/src/index.ts"), ...args];
   if (opts.apiBase) {
     cliArgs.push("--api-base", opts.apiBase);
   }
@@ -308,7 +309,7 @@ describeEmbeddedPostgres("paperclipai company import/export e2e", () => {
     const output = { stdout: [] as string[], stderr: [] as string[] };
     const child = spawn(
       process.execPath,
-      ["--import", createRequire(import.meta.url).resolve("tsx"), path.join(repoRoot, "cli/src/index.ts"), "run", "--config", configPath],
+      ["--import", tsxPreloadUrl, path.join(repoRoot, "cli/src/index.ts"), "run", "--config", configPath],
       {
         cwd: repoRoot,
         env: createServerEnv(configPath, port, tempDb.connectionString, {
