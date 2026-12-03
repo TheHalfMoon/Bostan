@@ -71,6 +71,46 @@ $badDetailedCases = @(
   @{ field = 'failureType'; value = 'PrivateError' },
   @{ field = 'nativeErrorCode'; value = 'E_PRIVATE' }
 )
+$detailedFailure['startup'] = [ordered]@{
+  phases = @(
+    @{ phase = 'provider_resolution'; outcome = 'completed'; elapsedMs = 15; cancelled = $false }
+    @{ phase = 'provider_session_opening'; outcome = 'failed'; elapsedMs = 32; cancelled = $false;
+       failureClass = 'protocol_error'; correlationId = '5abdad253b371c84' }
+  )
+  lastSuccessfulPhase = 'provider_resolution'
+  firstFailingPhase = 'provider_session_opening'
+}
+$startupReceipt = Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputObject $detailed -Compress -Depth 8))
+if ($startupReceipt -isnot [string]) { throw 'valid startup phase diagnostic was rejected' }
+$startupRoundTrip = (ConvertFrom-Json -InputObject $startupReceipt.Substring($prefix.Length)).events.nativeFailure.startup
+if ($startupRoundTrip.phases.Count -ne 2 -or $startupRoundTrip.phases[1].elapsedMs -ne 32 -or
+  $startupRoundTrip.phases[1].failureClass -ne 'protocol_error' -or $startupRoundTrip.phases[1].correlationId -ne '5abdad253b371c84' -or
+  $startupRoundTrip.lastSuccessfulPhase -ne 'provider_resolution' -or $startupRoundTrip.firstFailingPhase -ne 'provider_session_opening') {
+  throw 'startup phase fields were not preserved'
+}
+$detailedFailure.startup.phases[1]['message'] = 'private path and token'
+if (Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputObject $detailed -Compress -Depth 8))) {
+  throw 'unexpected startup phase field was accepted'
+}
+$detailedFailure.startup.phases[1].Remove('message')
+$detailedFailure.startup.phases[1]['correlationId'] = 'private-run-id'
+if (Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputObject $detailed -Compress -Depth 8))) {
+  throw 'raw startup correlation ID was accepted'
+}
+$detailedFailure.startup.phases = @(@{
+  phase = 'initial_checkpoint_persistence'; outcome = 'failed'; elapsedMs = 3600000; cancelled = $false
+  failureClass = 'resource_exhaustion'; correlationId = '5abdad253b371c84'
+}) * 32
+$maxStartupReceipt = Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputObject $detailed -Compress -Depth 8))
+if ($maxStartupReceipt -isnot [string] -or $maxStartupReceipt.Length -le 4096 -or
+  (ConvertFrom-Json -InputObject $maxStartupReceipt.Substring($prefix.Length)).events.nativeFailure.startup.phases.Count -ne 32) {
+  throw 'maximum supported startup receipt did not round trip'
+}
+$detailedFailure.startup.phases += $detailedFailure.startup.phases[0]
+if (Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputObject $detailed -Compress -Depth 8))) {
+  throw 'unbounded startup phase count was accepted'
+}
+$detailedFailure.Remove('startup')
 foreach ($badCase in $badDetailedCases) {
   $badDetailed = [ordered]@{}
   foreach ($property in $detailed.GetEnumerator()) { $badDetailed[$property.Key] = $property.Value }
@@ -162,7 +202,7 @@ if (Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + (ConvertTo-Json -InputOb
   throw 'unbounded event count was accepted'
 }
 
-if (Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + ('x' * 4100))) {
+if (Get-BostanAllowedFirstAgentRunDiagnostic ($prefix + ('x' * 8200))) {
   throw 'oversized diagnostic line was accepted'
 }
 

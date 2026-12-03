@@ -34,6 +34,8 @@ jobs:
       - name: Qualify PowerShell 5.1 streaming archive hashing as a standard user
         shell: pwsh
         run: ./scripts/bostan-ci-windows-user.ps1 -Mode ArchiveHashProbe
+      - name: Verify native first-agent diagnostic forwarding with synthetic evidence
+        run: node --test scripts/bostan-ci-windows-user.test.mjs scripts/bostan-first-agent-free-e2e.test.mjs
       - run: pnpm install --frozen-lockfile
       - run: npm --prefix desktop ci
       - run: node desktop/node_modules/electron/install.js

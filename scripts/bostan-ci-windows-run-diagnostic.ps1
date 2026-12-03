@@ -1,7 +1,46 @@
+$script:BostanFirstAgentDiagnosticMaxChars = 8192
+
+function Test-BostanRecognizedStartupDiagnostic($startup) {
+  if (-not $startup -or $startup -is [System.Array]) { return $false }
+  $properties = @($startup.PSObject.Properties.Name)
+  $required = @('phases','lastSuccessfulPhase','firstFailingPhase')
+  if ($properties.Count -ne $required.Count) { return $false }
+  foreach ($field in $required) { if ($properties -cnotcontains $field) { return $false } }
+  $phases = @(
+    'provider_resolution','provider_session_opening','run_intent_admission','run_admission',
+    'run_identity_assignment','initial_checkpoint_persistence','start_turn'
+  )
+  foreach ($field in @('lastSuccessfulPhase','firstFailingPhase')) {
+    $value = $startup.$field
+    if ($null -ne $value -and ($value -isnot [string] -or $phases -cnotcontains $value)) { return $false }
+  }
+  if ($startup.phases -isnot [System.Array] -or $startup.phases.Count -lt 1 -or
+    $startup.phases.Count -gt 32) { return $false }
+  $requiredPhaseFields = @('phase','outcome','elapsedMs','cancelled')
+  $allowedPhaseFields = $requiredPhaseFields + @('failureClass','correlationId')
+  $failureClasses = @('timeout','process_exit','protocol_error','storage_failure',
+    'permission_denied','resource_exhaustion','cancelled','unknown')
+  foreach ($phase in $startup.phases) {
+    if (-not $phase -or $phase -is [System.Array]) { return $false }
+    $actual = @($phase.PSObject.Properties.Name)
+    foreach ($field in $requiredPhaseFields) { if ($actual -cnotcontains $field) { return $false } }
+    foreach ($field in $actual) { if ($allowedPhaseFields -cnotcontains $field) { return $false } }
+    if ($phase.phase -isnot [string] -or $phases -cnotcontains $phase.phase -or
+      $phase.outcome -isnot [string] -or $phase.outcome -cnotin @('started','completed','failed') -or
+      (($phase.elapsedMs -isnot [int]) -and ($phase.elapsedMs -isnot [long])) -or
+      $phase.elapsedMs -lt 0 -or $phase.elapsedMs -gt 3600000 -or $phase.cancelled -isnot [bool]) { return $false }
+    if ($actual -ccontains 'failureClass' -and
+      ($phase.failureClass -isnot [string] -or $failureClasses -cnotcontains $phase.failureClass)) { return $false }
+    if ($actual -ccontains 'correlationId' -and
+      ($phase.correlationId -isnot [string] -or $phase.correlationId -cnotmatch '\A[0-9a-f]{16}\z')) { return $false }
+  }
+  return $true
+}
+
 function Get-BostanAllowedFirstAgentRunDiagnostic([string]$line) {
   $prefix = 'BOSTAN_PACKAGED_FIRST_AGENT_RUN_DIAGNOSTIC '
   if (-not $line.StartsWith($prefix, [StringComparison]::Ordinal)) { return $null }
-  if ($line.Length -gt 4096) { return $false }
+  if ($line.Length -gt $script:BostanFirstAgentDiagnosticMaxChars) { return $false }
   try {
     $record = ConvertFrom-Json -InputObject $line.Substring($prefix.Length) -ErrorAction Stop
     if (-not $record -or $record -is [System.Array]) { return $false }
@@ -63,7 +102,10 @@ function Get-BostanAllowedFirstAgentRunDiagnostic([string]$line) {
       if ($nativeFailure -is [System.Array]) { return $false }
       $failureFields = @('sourceFailureCode','recoveryMode','providerSessionEstablished','providerEventsExist','checkpointExists','safeSignal')
       $detailedFailureFields = $failureFields + @('failureStage','failureType','nativeErrorCode')
-      $failureProperties = @($nativeFailure.PSObject.Properties.Name)
+      $nativeProperties = @($nativeFailure.PSObject.Properties.Name)
+      $hasStartup = $nativeProperties -ccontains 'startup'
+      $failureProperties = @($nativeProperties | Where-Object { $_ -cne 'startup' })
+      if ($hasStartup -and -not (Test-BostanRecognizedStartupDiagnostic $nativeFailure.startup)) { return $false }
       if ($failureProperties.Count -ne $failureFields.Count -and $failureProperties.Count -ne $detailedFailureFields.Count) { return $false }
       $hasDetailedFailure = $failureProperties -ccontains 'failureStage' -or
         $failureProperties -ccontains 'failureType' -or $failureProperties -ccontains 'nativeErrorCode'
@@ -164,6 +206,7 @@ function Get-BostanAllowedFirstAgentRunDiagnostic([string]$line) {
         $safeNativeFailure['failureType'] = $nativeFailure.failureType
         $safeNativeFailure['nativeErrorCode'] = $nativeFailure.nativeErrorCode
       }
+      if ($hasStartup) { $safeNativeFailure['startup'] = $nativeFailure.startup }
     }
     $safeRecord['events'] = [ordered]@{
       available = [bool]$record.events.available
@@ -188,7 +231,7 @@ function Get-BostanAllowedFirstAgentRunDiagnostic([string]$line) {
       recordsWithErrorField = [int]$record.log.recordsWithErrorField
       recordsWithCodeField = [int]$record.log.recordsWithCodeField
     }
-    return $prefix + (ConvertTo-Json -InputObject $safeRecord -Compress -Depth 4)
+    return $prefix + (ConvertTo-Json -InputObject $safeRecord -Compress -Depth 8)
   } catch { return $false }
 }
 

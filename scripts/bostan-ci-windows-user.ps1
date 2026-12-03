@@ -155,7 +155,7 @@ function Read-InstallerWorkerOutput {
       $script:BostanInstallerPending = ''
       $script:BostanInstallerDroppingLine = $false
     } elseif (-not $script:BostanInstallerDroppingLine) {
-      if ($script:BostanInstallerPending.Length -ge 4096) {
+      if ($script:BostanInstallerPending.Length -gt $script:BostanFirstAgentDiagnosticMaxChars) {
         $script:BostanInstallerPending = ''
         $script:BostanInstallerDroppingLine = $true
       } else { $script:BostanInstallerPending += $character }
