@@ -13,14 +13,14 @@ export function expandHomePrefix(value: string): string {
   return value;
 }
 
-export function resolveBostanHomeDir(homeOverride?: string): string {
-  const raw = homeOverride?.trim() || process.env.PAPERCLIP_HOME?.trim();
+export function resolveBostanHomeDir(homeOverride?: string, env: NodeJS.ProcessEnv = process.env): string {
+  const raw = homeOverride?.trim() || env.PAPERCLIP_HOME?.trim();
   if (raw) return path.resolve(expandHomePrefix(raw));
   return path.resolve(os.homedir(), ".paperclip");
 }
 
-export function resolveBostanInstanceId(instanceIdOverride?: string): string {
-  const raw = instanceIdOverride?.trim() || process.env.PAPERCLIP_INSTANCE_ID?.trim() || DEFAULT_PAPERCLIP_INSTANCE_ID;
+export function resolveBostanInstanceId(instanceIdOverride?: string, env: NodeJS.ProcessEnv = process.env): string {
+  const raw = instanceIdOverride?.trim() || env.PAPERCLIP_INSTANCE_ID?.trim() || DEFAULT_PAPERCLIP_INSTANCE_ID;
   if (!PATH_SEGMENT_RE.test(raw)) {
     throw new Error(`Invalid PAPERCLIP_INSTANCE_ID '${raw}'.`);
   }
@@ -30,8 +30,13 @@ export function resolveBostanInstanceId(instanceIdOverride?: string): string {
 export function resolveBostanInstanceRoot(input: {
   homeDir?: string;
   instanceId?: string;
+  env?: NodeJS.ProcessEnv;
 } = {}): string {
-  return path.resolve(resolveBostanHomeDir(input.homeDir), "instances", resolveBostanInstanceId(input.instanceId));
+  return path.resolve(
+    resolveBostanHomeDir(input.homeDir, input.env),
+    "instances",
+    resolveBostanInstanceId(input.instanceId, input.env),
+  );
 }
 
 export function resolveBostanInstanceConfigPath(input: {
