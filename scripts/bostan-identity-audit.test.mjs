@@ -100,3 +100,92 @@ test("checkout scan enforces size and binary limits and fails closed on missing 
     ["source.ts", "content"],
   ]);
 });
+
+function asarHeader(files) {
+  const json = Buffer.from(JSON.stringify({ files }));
+  const aligned = Math.ceil(json.length / 4) * 4;
+  const header = Buffer.alloc(16 + aligned);
+  header.writeUInt32LE(4, 0);
+  header.writeUInt32LE(8 + aligned, 4);
+  header.writeUInt32LE(4 + aligned, 8);
+  header.writeUInt32LE(json.length, 12);
+  json.copy(header, 16);
+  return header;
+}
+
+function artifactCheckout(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bostan-identity-asar-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, "docs", "bostan"), { recursive: true });
+  fs.writeFileSync(path.join(root, "docs", "bostan", "BOSTAN_IDENTITY_EXCEPTIONS.json"),
+    JSON.stringify({ schemaVersion: 1, exceptions: [] }));
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  return root;
+}
+
+test("scans explicitly selected ASAR member names and UTF-8 contents without extracting", (t) => {
+  const root = artifactCheckout(t);
+  const text = Buffer.from("Bostan\r\nPaperclip\n");
+  const header = asarHeader({ app: { files: { "paperclip.html": { size: text.length, offset: "0" } } } });
+  fs.writeFileSync(path.join(root, "app.asar"), Buffer.concat([header, text]));
+  execFileSync("git", ["add", "app.asar"], { cwd: root });
+  const ordinary = scanBostanIdentityCheckout(root);
+  assert.deepEqual(ordinary.coverageGaps, [{ path: "app.asar", code: "BINARY_SKIPPED" }]);
+  const report = scanBostanIdentityCheckout(root, ["app.asar"]);
+  assert.equal(report.coverageComplete, true);
+  assert.equal(report.textFileCount, 1);
+  assert.deepEqual(report.findings.map(({ path, line, token }) => [path, line, token]), [
+    ["app.asar!/app/paperclip.html", 0, "paperclip"],
+    ["app.asar!/app/paperclip.html", 2, "Paperclip"],
+  ]);
+  assert.equal(fs.existsSync(path.join(root, "app")), false);
+});
+
+test("rejects malformed ASAR pickle lengths without allocating their requested size", (t) => {
+  const root = artifactCheckout(t);
+  const header = asarHeader({});
+  header.writeUInt32LE(0xffffffff, 4);
+  fs.writeFileSync(path.join(root, "app.asar"), header);
+  assert.deepEqual(scanBostanIdentityCheckout(root, ["app.asar"]).coverageGaps,
+    [{ path: "app.asar", code: "ASAR_INVALID_HEADER" }]);
+});
+
+test("records unsafe names, links, unpacked members, overlapping and truncated ranges as gaps", (t) => {
+  const root = artifactCheckout(t);
+  const files = {
+    "../paperclip": { size: 2, offset: "0" },
+    "paperclip\nforged": { size: 2, offset: "0" },
+    "link.html": { link: "../secret" },
+    unpacked: { unpacked: true, files: { "outside.html": { size: 7 } } },
+    "good.html": { size: 2, offset: "0" },
+    "overlapping.html": { size: 2, offset: "1" },
+    "truncated.html": { size: 9, offset: "0" },
+    "bad-offset.html": { size: 1, offset: "-1" },
+  };
+  fs.writeFileSync(path.join(root, "app.ASAR"), Buffer.concat([asarHeader(files), Buffer.from("abc")]));
+  const report = scanBostanIdentityCheckout(root, ["app.ASAR"]);
+  assert.equal(report.coverageComplete, false);
+  assert.equal(report.findings.length, 0);
+  assert.equal(report.textFileCount, 1);
+  assert.deepEqual(report.coverageGaps.map(({ code }) => code), [
+    "ASAR_UNSAFE_MEMBER_NAME", "ASAR_UNSAFE_MEMBER_NAME", "ASAR_LINK_NOT_FOLLOWED",
+    "ASAR_UNPACKED_NOT_SCANNED", "ASAR_INVALID_RANGE", "ASAR_INVALID_RANGE",
+    "ASAR_OVERLAPPING_RANGE", "ASAR_UNINDEXED_BYTES",
+  ]);
+  assert.doesNotMatch(JSON.stringify(report), /secret|forged/);
+});
+
+test("bounds cumulative ASAR reads independently of the size of each member", (t) => {
+  const root = artifactCheckout(t);
+  const memberBytes = 8 * 1024 * 1024;
+  const files = Object.fromEntries(Array.from({ length: 5 }, (_, index) => [
+    `file-${index}.txt`, { size: memberBytes, offset: String(index * memberBytes) },
+  ]));
+  const header = asarHeader(files);
+  const filename = path.join(root, "app.asar");
+  fs.writeFileSync(filename, header);
+  fs.truncateSync(filename, header.length + 5 * memberBytes);
+  const report = scanBostanIdentityCheckout(root, ["app.asar"]);
+  assert.equal(report.binaryFileCount, 4);
+  assert.deepEqual(report.coverageGaps.at(-1), { path: "app.asar!/file-4.txt", code: "ASAR_COPY_BUDGET" });
+});

@@ -2,8 +2,11 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { scanBostanIdentityAsar } from "./bostan-identity-asar.mjs";
 
 const MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_ASAR_CONTENT_FINDINGS = 4096;
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 const IDENTITY_PATTERNS = [
   { id: "paperclip-upstream-repository", expression: /paperclipai\/paperclip/gi },
   { id: "paperclip-package-scope", expression: /@paperclipai\/[a-z0-9._-]+/gi },
@@ -28,6 +31,21 @@ function exceptionMatches(exception, pathname, line) {
   const escaped = String(exception.match ?? "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
   if (!escaped) return false;
   return new RegExp(escaped, "i").test(line);
+}
+
+function* contentFindings(pathname, content, exceptions) {
+  let line = 1;
+  let nextLine = content.indexOf("\n");
+  for (const found of content.matchAll(new RegExp(GIT_GREP_PATTERN, "gi"))) {
+    while (nextLine !== -1 && nextLine < found.index) {
+      line += 1;
+      nextLine = content.indexOf("\n", nextLine + 1);
+    }
+    const token = found[0];
+    const exception = exceptions.find((entry) => exceptionMatches(entry, pathname, token));
+    yield { path: pathname, line, source: "content", pattern: patternForToken(token).id, token,
+      exceptionId: exception?.id ?? null, category: exception?.category ?? null };
+  }
 }
 
 export function auditBostanIdentityFiles(files, exceptions = []) {
@@ -68,24 +86,7 @@ export function auditBostanIdentityFiles(files, exceptions = []) {
     }
 
     textFileCount += 1;
-    const lines = bytes.toString("utf8").split(/\r?\n/);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      for (const found of identityTokens(line)) {
-          const token = found[0];
-          const pattern = patternForToken(token);
-          const exception = exceptions.find((entry) => exceptionMatches(entry, pathname, token));
-          findings.push({
-            path: pathname,
-            line: index + 1,
-            source: "content",
-            pattern: pattern.id,
-            token,
-            exceptionId: exception?.id ?? null,
-            category: exception?.category ?? null,
-          });
-      }
-    }
+    for (const finding of contentFindings(pathname, bytes.toString("utf8"), exceptions)) findings.push(finding);
   }
 
   const unresolved = findings.filter((finding) => finding.exceptionId === null);
@@ -117,6 +118,7 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
     maxBuffer: 32 * 1024 * 1024,
   }).toString("utf8").split("\0").filter(Boolean);
   const trackedAbsolutePaths = new Set(tracked.map((entry) => path.resolve(checkoutRoot, entry)));
+  const requestedPaths = new Set(extraPaths.map((entry) => path.resolve(checkoutRoot, entry)));
   const extras = [...new Set(extraPaths.map((entry) => path.resolve(checkoutRoot, entry)))]
     .filter((entry) => !trackedAbsolutePaths.has(entry));
   const exceptions = readBostanIdentityExceptions(checkoutRoot);
@@ -152,7 +154,7 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
   };
   const safePath = (absolutePath) => {
     const relative = path.relative(checkoutRoot, absolutePath);
-    return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`)
+    return relative && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
       ? relative.replaceAll("\\", "/")
       : `[external-artifact]/${path.basename(absolutePath)}`;
   };
@@ -168,6 +170,34 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
     const code = error && typeof error === "object" ? error.code : null;
     return ["EACCES", "EISDIR", "ENOENT", "EPERM"].includes(code) ? code : "UNREADABLE";
   };
+  const scanContents = (pathname, contents, asarBudget) => {
+    let text;
+    if (!contents.includes(0)) {
+      try {
+        text = asarBudget ? strictUtf8.decode(contents) : contents.toString("utf8");
+      } catch {
+        // Non-UTF-8 ASAR content is a coverage gap, not qualified text.
+      }
+    }
+    if (text === undefined) {
+      report.binaryFileCount += 1;
+      recordCoverageGap(pathname, "BINARY_SKIPPED");
+      return;
+    }
+    report.textFileCount += 1;
+    for (const finding of contentFindings(pathname, text, exceptions)) {
+      if (asarBudget && finding.token.length > 256) {
+        recordCoverageGap(pathname, "ASAR_TOKEN_LENGTH_LIMIT");
+        break;
+      }
+      if (asarBudget?.remaining === 0) {
+        recordCoverageGap(pathname, "ASAR_FINDING_LIMIT");
+        break;
+      }
+      if (asarBudget) asarBudget.remaining -= 1;
+      addFinding(finding);
+    }
+  };
   const scanFile = (absolutePath, pathname, explicitlyRequested) => {
     addPathFindings(pathname);
     try {
@@ -182,23 +212,22 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
         recordScanError(pathname, "NOT_REGULAR_FILE");
         return;
       }
+      if (explicitlyRequested && path.extname(absolutePath).toLowerCase() === ".asar") {
+        const asarBudget = { remaining: MAX_ASAR_CONTENT_FINDINGS };
+        const memberPath = (name) => name ? `${pathname}!/${name}` : pathname;
+        scanBostanIdentityAsar(absolutePath, stat, {
+          onPath: (name) => addPathFindings(memberPath(name)),
+          onContent: (name, bytes) => scanContents(memberPath(name), bytes, asarBudget),
+          onGap: (name, code) => recordCoverageGap(memberPath(name), code),
+        });
+        return;
+      }
       if (stat.size > MAX_TEXT_FILE_BYTES) {
         report.oversizedFileCount += 1;
         recordCoverageGap(pathname, "OVERSIZED_SKIPPED");
         return;
       }
-      const contents = readFileSync(absolutePath);
-      if (contents.includes(0)) {
-        report.binaryFileCount += 1;
-        recordCoverageGap(pathname, "BINARY_SKIPPED");
-        return;
-      }
-      report.textFileCount += 1;
-      const partial = auditBostanIdentityFiles([{ path: pathname, contents }], exceptions);
-      for (const finding of partial.findings) {
-        if (finding.source === "path") continue;
-        addFinding(finding);
-      }
+      scanContents(pathname, readFileSync(absolutePath));
     } catch (error) {
       recordScanError(pathname, safeFsCode(error));
     }
@@ -206,7 +235,8 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
 
   for (const pathname of tracked) {
     const normalized = pathname.replaceAll("\\", "/");
-    scanFile(path.resolve(checkoutRoot, pathname), normalized, false);
+    const absolutePath = path.resolve(checkoutRoot, pathname);
+    scanFile(absolutePath, normalized, requestedPaths.has(absolutePath));
   }
   for (const absolutePath of extras) {
     const pathname = safePath(absolutePath);

@@ -37,6 +37,8 @@ The identity scanner and UI prompt tests passed locally. Hosted workflow [471069
 
 A bounded working-tree scan completed on 2026-12-03 before the secret-alias change: 12,738 tracked files; 12,556 text files; 182 binary files skipped; zero oversized files, symlinks, or scan errors; 182 coverage gaps; 68,763 token/path findings; 74 accepted exception matches; and 68,689 unresolved findings. Findings are token/path occurrences, not unique lines or individual code defects. The scan exits nonzero because both unresolved identity debt and binary coverage gaps remain. The 6 scanner tests pass on Node 24.19.0. Repeat the scan against the exact final source commit and disposition every finding before release qualification.
 
+Pass an Electron `app.asar` path explicitly to scan packed text and member names. The report identifies each member as `app.asar!/directory/file`. The reader opens the archive read-only and limits each header to 1 MiB, each member read to 8 MiB, total member reads to 32 MiB, and traversal to 4,096 entries. It marks malformed, unindexed, skipped binary, unpacked, and linked content as gaps. Supply unpacked files individually when their content needs scanning. ASAR coverage does not verify executable resources, archive signatures, or installer metadata.
+
 ## Required next gates
 
 1. When Bostan distribution is authorized, add a Bostan-owned install/update source and replace dormant donor npm code; keep old installer/data paths readable until a tested migration exists.
