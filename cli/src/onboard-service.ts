@@ -4,14 +4,13 @@ import * as p from "@clack/prompts";
 import pc from "picocolors";
 import type { BostanConfig } from "./config/schema.js";
 import { openUrl } from "./client/board-auth.js";
-import { installCommand, runCommandWithDiagnostics, smokePayload } from "./commands/install.js";
+import { runCommandWithDiagnostics, smokePayload } from "./commands/install.js";
 import { resolveBostanInstanceId } from "./config/home.js";
 import { readRuntimeInfo, type PaperclipRuntimeInfo } from "./runtime-info.js";
 import {
   readInstallManifest,
   resolveInstallStorePaths,
   writeManagedShim,
-  type InstallManifest,
 } from "./install-store.js";
 import {
   detectServiceManager,
@@ -20,7 +19,6 @@ import {
   type ServiceManagerDetection,
 } from "./services/service-manager.js";
 import { buildLocalAppUrl, buildLocalHealthUrl } from "./utils/health-url.js";
-import { packageVersion } from "./version.js";
 
 export type OnboardServiceOptions = {
   yes?: boolean;
@@ -117,13 +115,6 @@ export async function handoffToOnboardedService(
   }
 }
 
-// Source checkouts carry the repository placeholder version; installing
-// that as an npm spec would fetch an ancient release (or nothing) instead
-// of the running code. Only real calendar versions are installable.
-export function isInstallableReleaseVersion(version: string): boolean {
-  return /^\d{4}\.\d{1,4}\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version);
-}
-
 type OnboardServiceDependencies = {
   detect: (instanceId: string) => Promise<ServiceManagerDetection>;
   ensureServiceShim: () => Promise<EnsureShimResult>;
@@ -135,9 +126,8 @@ type OnboardServiceDependencies = {
   warn: (message: string) => void;
 };
 
-// The service definition targets the managed shim. An ephemeral run (npx)
-// never lays it down, so installing the service without this step creates
-// a definition that crash-loops on a missing binary.
+// Service setup can use an existing executable or restore a shim after
+// checking the version of the cached payload. It never downloads a payload.
 export async function ensureServiceShim(options: { installIfMissing?: boolean } = {}): Promise<EnsureShimResult> {
   const shimPath = resolveServiceShimPath();
   if (await isExecutableFile(shimPath)) {
@@ -146,44 +136,25 @@ export async function ensureServiceShim(options: { installIfMissing?: boolean } 
   if (options.installIfMissing === false) {
     return { ok: false, installedNow: false, reason: `no executable exists at ${shimPath}` };
   }
-  const storeShimPath = resolveInstallStorePaths().shimPath;
+  const { shimPath: storeShimPath, currentPath } = resolveInstallStorePaths();
   if (path.resolve(shimPath) !== path.resolve(storeShimPath)) {
     return {
       ok: false,
       installedNow: false,
-      reason: `no executable exists at ${shimPath} (PAPERCLIP_SHIM_PATH), and it is outside the managed install store`,
+      reason: `no executable exists at the configured shim path ${shimPath}`,
     };
   }
-  let manifest: InstallManifest | null = null;
   try {
-    manifest = readInstallManifest();
-  } catch {}
-  try {
-    if (
-      manifest &&
-      fs.existsSync(path.join(resolveInstallStorePaths().currentPath, "node_modules", "paperclipai", "dist", "index.js"))
-    ) {
-      // Only the shim is missing: smoke-test and restore it for the recorded payload,
-      // keeping its version and update channel instead of reinstalling.
-      await smokePayload(resolveInstallStorePaths().currentPath, manifest.version, runCommandWithDiagnostics);
-      writeManagedShim();
-    } else if (manifest?.source === "git" && manifest.repo) {
-      // A managed git payload must be preserved as-is: reinstall the
-      // exact revision the manifest records, not an npm release.
-      await installCommand({ repo: manifest.repo, ref: manifest.sha ?? manifest.ref, yes: true });
-    } else if (isInstallableReleaseVersion(packageVersion)) {
-      // packageVersion, not cliVersion: a managed executable's cliVersion
-      // carries provenance text that is not an installable npm spec.
-      await installCommand({ version: packageVersion, yes: true });
-    } else {
+    const manifest = readInstallManifest();
+    if (!manifest || !fs.existsSync(path.join(currentPath, "node_modules", "paperclipai", "dist", "index.js"))) {
       return {
         ok: false,
         installedNow: false,
-        reason:
-          `this build reports version ${packageVersion}, which is not an installable release; ` +
-          "this build has no qualified managed installer; install Bostan from an approved distribution first",
+        reason: "no executable shim or cached managed payload is available for this service",
       };
     }
+    await smokePayload(currentPath, manifest.version, runCommandWithDiagnostics);
+    writeManagedShim();
   } catch (error) {
     return {
       ok: false,
@@ -197,7 +168,7 @@ export async function ensureServiceShim(options: { installIfMissing?: boolean } 
   return {
     ok: false,
     installedNow: false,
-    reason: `the managed install completed but no executable shim appeared at ${shimPath}`,
+    reason: `shim restoration completed but no executable shim appeared at ${shimPath}`,
   };
 }
 
@@ -251,8 +222,7 @@ export async function handleOnboardService(
 
   // A definition pointing at a missing binary crash-loops in the platform
   // supervisor's penalty box while doctor blames a port conflict.
-  // Materialize the managed install first, or decline with the repair path
-  // instead of installing a corpse.
+  // Confirm the service can use a local executable before creating its definition.
   const shim = await deps.ensureServiceShim();
   if (!shim.ok) {
     deps.warn(

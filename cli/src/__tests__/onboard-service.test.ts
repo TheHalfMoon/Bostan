@@ -1,11 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureServiceShim,
   handleOnboardService,
   handoffToOnboardedService,
-  isInstallableReleaseVersion,
   resolveOnboardServiceDashboardUrl,
   shouldOfferForegroundStart,
 } from "../onboard-service.js";
@@ -14,6 +13,7 @@ import { readInstallManifest, resolveInstallStorePaths, writeManagedShim } from 
 import { installCommand, runCommandWithDiagnostics, smokePayload } from "../commands/install.js";
 import { isExecutableFile, resolveServiceShimPath } from "../services/service-manager.js";
 
+// The old fallback treated a calendar version as permission to use npm.
 vi.mock("../version.js", () => ({ packageVersion: "2026.924.0" }));
 vi.mock("../install-store.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../install-store.js")>(),
@@ -32,7 +32,10 @@ vi.mock("../services/service-manager.js", async (importOriginal) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("PAPERCLIP_SHIM_PATH", undefined);
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 it("does not install a missing shim when installation is disabled", async () => {
   vi.mocked(isExecutableFile).mockResolvedValue(false);
@@ -43,6 +46,50 @@ it("does not install a missing shim when installation is disabled", async () => 
     reason: `no executable exists at ${resolveServiceShimPath()}`,
   });
   expect(installCommand).not.toHaveBeenCalled();
+});
+
+it("does not fetch an npm install for a missing shim on a clean system", async () => {
+  vi.mocked(isExecutableFile).mockResolvedValue(false);
+  vi.mocked(readInstallManifest).mockReturnValueOnce(null);
+
+  const result = await ensureServiceShim();
+  expect(installCommand).not.toHaveBeenCalled();
+  expect(result).toMatchObject({
+    ok: false,
+    installedNow: false,
+    reason: expect.stringContaining("no executable shim or cached managed payload"),
+  });
+  expect(writeManagedShim).not.toHaveBeenCalled();
+});
+
+it("does not fetch a legacy Git manifest's repository when its payload is missing", async () => {
+  vi.mocked(isExecutableFile).mockResolvedValue(false);
+  vi.mocked(readInstallManifest).mockReturnValueOnce({
+    schemaVersion: 1,
+    source: "git",
+    repo: "example/legacy",
+    ref: "main",
+    sha: "a".repeat(40),
+    version: "2026.824.1",
+    channel: "pinned",
+    payloadPath: "/managed/payload",
+    installedAt: "2026-08-24T00:00:00.000Z",
+    previous: [],
+  });
+  const existsSync = vi.spyOn(fs, "existsSync").mockReturnValue(false);
+  try {
+    const result = await ensureServiceShim();
+    expect(installCommand).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      ok: false,
+      installedNow: false,
+      reason: expect.stringContaining("no executable shim or cached managed payload"),
+    });
+    expect(smokePayload).not.toHaveBeenCalled();
+    expect(writeManagedShim).not.toHaveBeenCalled();
+  } finally {
+    existsSync.mockRestore();
+  }
 });
 
 it("restores a missing shim without reinstalling the managed payload", async () => {
@@ -249,14 +296,6 @@ describe("onboard service policy", () => {
 
 });
 
-describe("isInstallableReleaseVersion", () => {
-  it("accepts calendar releases and rejects placeholders", () => {
-    expect(isInstallableReleaseVersion("2026.824.1")).toBe(true);
-    expect(isInstallableReleaseVersion("2026.818.0-beta.1")).toBe(true);
-    expect(isInstallableReleaseVersion("0.3.1")).toBe(false);
-    expect(isInstallableReleaseVersion("not-a-version")).toBe(false);
-  });
-});
 
 describe("onboarded service dashboard handoff", () => {
   it("resolves a reachable local dashboard URL", () => {

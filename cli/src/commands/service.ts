@@ -176,12 +176,12 @@ export function registerServiceCommands(program: Command): void {
       const shim = await ensureServiceShim({ installIfMissing: !opts.json });
       if (!shim.ok) {
         throw new Error(
-          `Background service not installed: ${shim.reason ?? "the managed install could not be completed"}. ` +
-            "Run `paperclipai install`, then `paperclipai service install`.",
+          `Background service not installed: ${shim.reason ?? "the command shim is unavailable"}. ` +
+            "Restore a supported service executable, then retry the Bostan service setup.",
         );
       }
       if (shim.installedNow) {
-        p.log.success("Installed the managed paperclipai payload and command shim for the service.");
+        p.log.success("Restored the command shim for the service.");
       }
       const result = await manager.install({ startNow: opts.startNow, startOnLogin: opts.startOnLogin });
       let lingerEnabled = false;
