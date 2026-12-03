@@ -20,6 +20,7 @@ import {
 } from "../commands/test-drive.js";
 import type { RunOptions, StartedServer } from "../commands/run.js";
 import type { BostanConfig } from "../config/schema.js";
+import { ensureToolActionSigningSecret, readAgentJwtSecretFromEnv, resolveAgentJwtEnvFile } from "../config/env.js";
 
 const ORIGINAL_ENV = { ...process.env };
 const cleanupDirectories: string[] = [];
@@ -165,6 +166,32 @@ describe("test-drive data isolation", () => {
     expect(process.env.PAPERCLIP_TEST_PROVIDER_KEY).toBe("secret-value");
     expect(process.env.DATABASE_URL).toBeUndefined();
     expect(Number(process.env.PORT)).toBeGreaterThanOrEqual(3100);
+  });
+
+  it("does not import parent Bostan secrets into a reused isolated test drive", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-test-drive-secret-isolation-"));
+    cleanupDirectories.push(root);
+    process.env.BOSTAN_AGENT_JWT_SECRET = "parent-agent-secret";
+    process.env.BOSTAN_TOOL_ACTION_SIGNING_SECRET = "parent-tool-secret";
+
+    await prepareTestDriveEnvironment({ dataDir: root }, os.tmpdir());
+    expect(process.env.BOSTAN_AGENT_JWT_SECRET).toBeUndefined();
+    expect(process.env.BOSTAN_TOOL_ACTION_SIGNING_SECRET).toBeUndefined();
+
+    const envPath = resolveAgentJwtEnvFile();
+    fs.mkdirSync(path.dirname(envPath), { recursive: true });
+    fs.writeFileSync(envPath,
+      "BOSTAN_AGENT_JWT_SECRET=isolated-agent-secret\n"
+      + "PAPERCLIP_AGENT_JWT_SECRET=old-isolated-agent-secret\n"
+      + "BOSTAN_TOOL_ACTION_SIGNING_SECRET=isolated-tool-secret\n"
+      + "PAPERCLIP_TOOL_ACTION_SIGNING_SECRET=old-isolated-tool-secret\n",
+      { mode: 0o600 },
+    );
+
+    expect(readAgentJwtSecretFromEnv()).toBe("isolated-agent-secret");
+    expect(ensureToolActionSigningSecret()).toEqual({ secret: "isolated-tool-secret", created: false });
+    expect(process.env.PAPERCLIP_AGENT_JWT_SECRET).toBe("isolated-agent-secret");
+    expect(process.env.PAPERCLIP_TOOL_ACTION_SIGNING_SECRET).toBe("isolated-tool-secret");
   });
 
   it.each(["DATABASE_URL", "DATABASE_MIGRATION_URL"])(
