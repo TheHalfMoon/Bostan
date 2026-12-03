@@ -302,11 +302,27 @@ test("packaged QA heartbeat diagnostics retain safe phase and provider failure s
     originalFailureCode: "native_session_interrupted", recoveryMode: "ambiguous_state", failureStage: "runner_backend_setup",
     failureType: "TypeError", nativeErrorCode: "ECONNRESET", safeSignal: "runtime_process_missing",
     message: "private prompt C:\\Users\\secret",
+    startupPhases: [
+      { phase: "provider_resolution", outcome: "completed", elapsedMs: 15, correlationId: "private-run-id" },
+      { phase: "provider_session_opening", outcome: "started", elapsedMs: 2, correlationId: "private-run-id" },
+      { phase: "provider_session_opening", outcome: "failed", elapsedMs: 32, cancelled: false,
+        failureClass: "protocol_error", correlationId: "private-run-id", message: "secret prompt /private/path" },
+      { phase: "private_phase", outcome: "failed", elapsedMs: 1, correlationId: "private-run-id" },
+      { phase: "start_turn", outcome: "failed", elapsedMs: 3_600_001, correlationId: "private-run-id" },
+    ],
   } } }]);
   assert.deepEqual(nativeDiagnostic.nativeFailure, { sourceFailureCode: "native_session_interrupted", recoveryMode: "ambiguous_state",
     providerSessionEstablished: null, providerEventsExist: null, checkpointExists: null, safeSignal: "runtime_process_missing",
-    failureStage: "runner_backend_setup", failureType: "TypeError", nativeErrorCode: "ECONNRESET" });
-  assert.doesNotMatch(JSON.stringify(nativeDiagnostic), /private|prompt|secret|Users/);
+    failureStage: "runner_backend_setup", failureType: "TypeError", nativeErrorCode: "ECONNRESET",
+    startup: { phases: [
+      { phase: "provider_resolution", outcome: "completed", elapsedMs: 15, cancelled: false,
+        correlationId: "5abdad253b371c84" },
+      { phase: "provider_session_opening", outcome: "started", elapsedMs: 2, cancelled: false,
+        correlationId: "5abdad253b371c84" },
+      { phase: "provider_session_opening", outcome: "failed", elapsedMs: 32, cancelled: false,
+        failureClass: "protocol_error", correlationId: "5abdad253b371c84" },
+    ], lastSuccessfulPhase: "provider_resolution", firstFailingPhase: "provider_session_opening" } });
+  assert.doesNotMatch(JSON.stringify(nativeDiagnostic), /private|prompt|secret|Users|path/);
   const unsafeNativeSignal = safeHeartbeatQaEventDiagnostic([{ eventType: "native.failure_diagnostic", payload: { failureDetail: {
     originalFailureCode: "native_session_interrupted", recoveryMode: "ambiguous_state", safeSignal: "private token value",
     message: "private prompt",

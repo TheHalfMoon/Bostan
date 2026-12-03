@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { qualifyFreeQaModel, isOpenRouterFreeQaModel } from "./bostan-free-model-policy.mjs";
@@ -222,6 +222,34 @@ export function safeHeartbeatQaEventDiagnostic(events) {
     ["native_provider_runtime_missing", "native_provider_runtime_missing"],
     ["native_provider_model_rejected", "native_provider_model_rejected"],
   ]);
+  const safeStartupPhases = (value) => {
+    if (!Array.isArray(value)) return null;
+    const phases = new Set(["provider_resolution", "provider_session_opening", "run_intent_admission",
+      "run_admission", "run_identity_assignment", "initial_checkpoint_persistence", "start_turn"]);
+    const outcomes = new Set(["started", "completed", "failed"]);
+    const failureClasses = new Set(["timeout", "process_exit", "protocol_error", "storage_failure",
+      "permission_denied", "resource_exhaustion", "cancelled", "unknown"]);
+    const receipts = value.slice(-32).flatMap(receipt => {
+      if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) ||
+          !phases.has(receipt.phase) || !outcomes.has(receipt.outcome)) return [];
+      const elapsedMs = receipt.elapsedMs;
+      if (!Number.isFinite(elapsedMs) || elapsedMs < 0 || elapsedMs > 3_600_000) return [];
+      const correlationId = typeof receipt.correlationId === "string" && receipt.correlationId.length <= 256
+        ? createHash("sha256").update(receipt.correlationId).digest("hex").slice(0, 16) : null;
+      return [{ phase: receipt.phase, outcome: receipt.outcome, elapsedMs: Math.trunc(elapsedMs),
+        cancelled: receipt.cancelled === true,
+        ...(failureClasses.has(receipt.failureClass) ? { failureClass: receipt.failureClass } : {}),
+        ...(correlationId ? { correlationId } : {}) }];
+    });
+    if (!receipts.length) return null;
+    const completed = receipts.filter(receipt => receipt.outcome === "completed");
+    const failed = receipts.find(receipt => receipt.outcome === "failed");
+    const unfinished = receipts.find(receipt => receipt.outcome === "started" &&
+      !receipts.some(later => later.phase === receipt.phase && later.outcome !== "started"));
+    return { phases: receipts,
+      lastSuccessfulPhase: completed.at(-1)?.phase ?? null,
+      firstFailingPhase: failed?.phase ?? unfinished?.phase ?? null };
+  };
   let nativeFailure = null;
   const fields = new Map([
     ["harness.ready", "harnessReady"], ["session.started", "sessionStarted"],
@@ -257,6 +285,8 @@ export function safeHeartbeatQaEventDiagnostic(events) {
           ? detail.nativeErrorCode : null,
       } : {}),
     };
+    const startup = safeStartupPhases(detail.startupPhases);
+    if (startup) nativeFailure.startup = startup;
   }
   return { available: true, ...counts, nativeFailure };
 }
