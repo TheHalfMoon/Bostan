@@ -242,6 +242,8 @@ function buildExports(input: {
   return [
     `export PAPERCLIP_API_URL='${escaped(input.apiBase)}'`,
     input.companyId ? `export BOSTAN_COMPANY_ID='${escaped(input.companyId)}'` : null,
+    // Keep generated setups usable with existing company-scoped skills.
+    input.companyId ? `export PAPERCLIP_COMPANY_ID='${escaped(input.companyId)}'` : null,
     input.agentId ? `export PAPERCLIP_AGENT_ID='${escaped(input.agentId)}'` : null,
     `export ${input.envName}='${escaped(input.token)}'`,
   ].filter((line): line is string => Boolean(line)).join("\n");

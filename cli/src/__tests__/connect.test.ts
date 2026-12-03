@@ -193,5 +193,9 @@ describe("connect command", () => {
         },
       },
     });
+    const [result] = vi.mocked(console.log).mock.lastCall ?? [];
+    const { exports } = JSON.parse(result) as { exports: string };
+    expect(exports).toContain(`export BOSTAN_COMPANY_ID='${COMPANY_ID}'`);
+    expect(exports).toContain(`export PAPERCLIP_COMPANY_ID='${COMPANY_ID}'`);
   });
 });
