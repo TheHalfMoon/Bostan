@@ -104,7 +104,7 @@ export async function serviceHealthChecks(
             repairHint:
               path.resolve(serviceExecutable) === path.resolve(resolveInstallStorePaths().shimPath)
                 ? "Restore the Bostan payload and shim from a supported distribution, then run `bostan service start`"
-                : `Restore the executable at ${serviceExecutable}, or unset PAPERCLIP_SHIM_PATH and reinstall Bostan from a supported distribution before running \`bostan service install\``,
+                : `Restore the executable at ${serviceExecutable}, or set BOSTAN_SHIM_PATH to a supported service executable and run \`bostan service install\``,
           }
         : health.ok
           ? {
@@ -131,7 +131,7 @@ export async function serviceHealthChecks(
           name: "Service health",
           status: "fail",
           message: health.error ?? "Health endpoint did not report ok",
-      repairHint: "Inspect `bostan service status` and `bostan service logs`",
+          repairHint: "Inspect `bostan service status` and `bostan service logs`",
         }
       : expectedVersion && health.version !== expectedVersion
         ? {

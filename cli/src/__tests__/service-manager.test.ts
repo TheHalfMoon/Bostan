@@ -1,13 +1,14 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertForegroundRunAllowed,
   detectServiceManager,
   LaunchdServiceManager,
   renderLaunchdPlist,
   renderSystemdUnit,
+  resolveServiceShimPath,
   SystemdServiceManager,
   type CommandRunner,
   type ServiceManager,
@@ -101,6 +102,25 @@ describe("systemd drift regeneration", () => {
 });
 
 describe("service adapter dispatch", () => {
+  it("prefers the Bostan shim override and preserves existing installations", () => {
+    const home = path.resolve("service-fixture");
+    const legacyShim = path.join(home, "legacy", "paperclipai");
+    const bostanShim = path.join(home, "current", "bostan");
+    try {
+      vi.stubEnv("BOSTAN_SHIM_PATH", ` ${bostanShim} `);
+      vi.stubEnv("PAPERCLIP_SHIM_PATH", legacyShim);
+      expect(resolveServiceShimPath(home)).toBe(bostanShim);
+
+      vi.stubEnv("BOSTAN_SHIM_PATH", " ");
+      expect(resolveServiceShimPath(home)).toBe(legacyShim);
+
+      vi.stubEnv("PAPERCLIP_SHIM_PATH", undefined);
+      expect(resolveServiceShimPath(home)).toBe(path.join(home, ".local", "bin", "paperclipai"));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("selects launchd on macOS", async () => {
     const detection = await detectServiceManager({ platform: "darwin", instanceId: "default" });
     expect(detection.supported).toBe(true);
@@ -117,7 +137,7 @@ describe("service adapter dispatch", () => {
   it("returns a foreground-run skip on unsupported hosts", async () => {
     const runner: CommandRunner = async () => { throw new Error("no bus"); };
     const detection = await detectServiceManager({ platform: "linux", instanceId: "default", runner });
-    expect(detection).toEqual({ supported: false, reason: expect.stringContaining("paperclipai run") });
+    expect(detection).toEqual({ supported: false, reason: expect.stringContaining("bostan run") });
   });
 });
 

@@ -33,6 +33,7 @@ vi.mock("../services/service-manager.js", async (importOriginal) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("PAPERCLIP_SHIM_PATH", undefined);
+  vi.stubEnv("BOSTAN_SHIM_PATH", undefined);
 });
 
 afterEach(() => vi.unstubAllEnvs());
