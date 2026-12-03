@@ -24,6 +24,8 @@ function tempConfigPath(): string {
 describe("agent jwt env helpers", () => {
   beforeEach(() => {
     process.env = { ...ORIGINAL_ENV };
+    delete process.env.BOSTAN_AGENT_JWT_SECRET;
+    delete process.env.BOSTAN_TOOL_ACTION_SIGNING_SECRET;
     delete process.env.PAPERCLIP_AGENT_JWT_SECRET;
     delete process.env.PAPERCLIP_TOOL_ACTION_SIGNING_SECRET;
   });
@@ -41,7 +43,9 @@ describe("agent jwt env helpers", () => {
     const envPath = resolveAgentJwtEnvFile(configPath);
     expect(fs.existsSync(envPath)).toBe(true);
     const contents = fs.readFileSync(envPath, "utf-8");
+    expect(contents).toContain("BOSTAN_AGENT_JWT_SECRET=");
     expect(contents).toContain("PAPERCLIP_AGENT_JWT_SECRET=");
+    expect(readPaperclipEnvEntries(envPath).PAPERCLIP_AGENT_JWT_SECRET).toBe(result.secret);
   });
 
   it("creates an independent tool-action signing secret next to the config", () => {
@@ -51,8 +55,19 @@ describe("agent jwt env helpers", () => {
     expect(result.created).toBe(true);
     expect(result.secret).toHaveLength(64);
     const entries = readPaperclipEnvEntries(resolveAgentJwtEnvFile(configPath));
+    expect(entries.BOSTAN_TOOL_ACTION_SIGNING_SECRET).toBe(result.secret);
     expect(entries.PAPERCLIP_TOOL_ACTION_SIGNING_SECRET).toBe(result.secret);
+    expect(entries.BOSTAN_AGENT_JWT_SECRET).toBeUndefined();
     expect(entries.PAPERCLIP_AGENT_JWT_SECRET).toBeUndefined();
+  });
+
+  it("prefers the Bostan tool-action secret and exposes it to the legacy server reader", () => {
+    const configPath = tempConfigPath();
+    process.env.BOSTAN_TOOL_ACTION_SIGNING_SECRET = "bostan-tool-secret";
+    process.env.PAPERCLIP_TOOL_ACTION_SIGNING_SECRET = "legacy-tool-secret";
+
+    expect(ensureToolActionSigningSecret(configPath)).toEqual({ secret: "bostan-tool-secret", created: false });
+    expect(process.env.PAPERCLIP_TOOL_ACTION_SIGNING_SECRET).toBe("bostan-tool-secret");
   });
 
   it("loads secret from .env next to explicit config path", () => {
@@ -63,6 +78,31 @@ describe("agent jwt env helpers", () => {
     const loaded = readAgentJwtSecretFromEnv(configPath);
     expect(loaded).toBe("test-secret");
     expect(process.env.PAPERCLIP_AGENT_JWT_SECRET).toBe("test-secret");
+  });
+
+  it("prefers Bostan secrets from process and .env while retaining legacy fallback", () => {
+    const configPath = tempConfigPath();
+    const envPath = resolveAgentJwtEnvFile(configPath);
+    fs.writeFileSync(envPath,
+      "BOSTAN_AGENT_JWT_SECRET=file-bostan\nPAPERCLIP_AGENT_JWT_SECRET=file-legacy\n", { mode: 0o600 });
+
+    expect(readAgentJwtSecretFromEnv(configPath)).toBe("file-bostan");
+    expect(process.env.PAPERCLIP_AGENT_JWT_SECRET).toBe("file-bostan");
+
+    process.env.BOSTAN_AGENT_JWT_SECRET = "process-bostan";
+    process.env.PAPERCLIP_AGENT_JWT_SECRET = "process-legacy";
+    expect(readAgentJwtSecretFromEnv(configPath)).toBe("process-bostan");
+    expect(process.env.PAPERCLIP_AGENT_JWT_SECRET).toBe("process-bostan");
+  });
+
+  it("keeps an existing legacy secret file unchanged during compatibility reads", () => {
+    const configPath = tempConfigPath();
+    const envPath = resolveAgentJwtEnvFile(configPath);
+    const original = "PAPERCLIP_AGENT_JWT_SECRET=existing-legacy-secret\n";
+    fs.writeFileSync(envPath, original, { mode: 0o600 });
+
+    expect(ensureAgentJwtSecret(configPath)).toEqual({ secret: "existing-legacy-secret", created: false });
+    expect(fs.readFileSync(envPath, "utf8")).toBe(original);
   });
 
   it("doctor check passes when secret exists in adjacent .env", () => {
