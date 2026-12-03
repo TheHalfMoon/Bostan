@@ -1,5 +1,11 @@
 # Bostan Product Completion Ledger — 2026-11-28
 
+## 2026-12-03 — Native qualification at `a0492a41`
+
+Windows Native Agent Qualification [47017703812](https://github.com/TheHalfMoon/Bostan/actions/runs/47017703812) failed with worker exit code 1 at `first_task_execution / heartbeat_not_succeeded`. It passed archive size and SHA-256 validation, Ollama readiness, Qwen pull (exit 0 in 9 seconds), model manifest and license checks, installation (138,429 ms), private health, first administrator bootstrap, native agent readiness, and graceful shutdown. The runner reported 11.78 GiB free RAM and 19.86 GiB free temporary disk after setup.
+
+The workflow published no artifacts. The Windows PowerShell wrapper rejected the new startup phase receipt because it only admitted older native-failure object shapes. This leaves the failed heartbeat operation unidentified. PR #584 remains draft. Real inference, task completion, attributed results, restart recovery, and zero provider charges remain unqualified. The standard CI run [47017711509](https://github.com/TheHalfMoon/Bostan/actions/runs/47017711509) was cancelled.
+
 ## 2026-12-03 — Installed Windows first-agent qualification result
 
 PR #584 was at exact head `aca1565b34a50ebf9ba3c2b4fe0bacbdf78a9de5` for Windows Native Agent Qualification run [46972972983](https://github.com/TheHalfMoon/Bostan/actions/runs/46972972983), job 143793721382. The run completed **FAILURE** with worker exit code 1. The PowerShell 5.1 archive-hash fixtures passed; the 1,618,522,644-byte Ollama archive matched pinned SHA-256 `3dd80f6e3a9699f2eadf4ac418f00529cee594df9557541806eda1f1f3f5588a`; extraction, Ollama version, server readiness, Qwen model pull (exit 0, 6 seconds), manifest/license checks, install (130,518 ms / 300,000 ms), packaged launch, authenticated private health, first-admin bootstrap and native-agent readiness passed. Post-model resources were 15.99 GiB total RAM, 12.18 GiB free RAM, and 19.2 GiB temporary disk free.
