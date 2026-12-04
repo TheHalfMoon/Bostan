@@ -1,7 +1,10 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 export const DEFAULT_PAPERCLIP_INSTANCE_ID = "default";
+export const BOSTAN_HOME_BASENAME = ".bostan";
+export const LEGACY_PAPERCLIP_HOME_BASENAME = ".paperclip";
 export const PAPERCLIP_CONFIG_BASENAME = "config.json";
 export const PAPERCLIP_ENV_FILENAME = ".env";
 
@@ -14,15 +17,24 @@ export function expandHomePrefix(value: string): string {
 }
 
 export function resolveBostanHomeDir(homeOverride?: string, env: NodeJS.ProcessEnv = process.env): string {
-  const raw = homeOverride?.trim() || env.PAPERCLIP_HOME?.trim();
+  const raw = homeOverride?.trim() || env.BOSTAN_HOME?.trim() || env.PAPERCLIP_HOME?.trim();
   if (raw) return path.resolve(expandHomePrefix(raw));
-  return path.resolve(os.homedir(), ".paperclip");
+  const home = os.homedir();
+  const bostanHome = path.resolve(home, BOSTAN_HOME_BASENAME);
+  const legacyHome = path.resolve(home, LEGACY_PAPERCLIP_HOME_BASENAME);
+  if (fs.existsSync(bostanHome)) return bostanHome;
+  if (fs.existsSync(legacyHome)) return legacyHome;
+  return bostanHome;
 }
 
 export function resolveBostanInstanceId(instanceIdOverride?: string, env: NodeJS.ProcessEnv = process.env): string {
-  const raw = instanceIdOverride?.trim() || env.PAPERCLIP_INSTANCE_ID?.trim() || DEFAULT_PAPERCLIP_INSTANCE_ID;
+  const overrideRaw = instanceIdOverride?.trim();
+  const bostanRaw = env.BOSTAN_INSTANCE_ID?.trim();
+  const legacyRaw = env.PAPERCLIP_INSTANCE_ID?.trim();
+  const raw = overrideRaw || bostanRaw || legacyRaw || DEFAULT_PAPERCLIP_INSTANCE_ID;
   if (!PATH_SEGMENT_RE.test(raw)) {
-    throw new Error(`Invalid PAPERCLIP_INSTANCE_ID '${raw}'.`);
+    const label = overrideRaw || bostanRaw ? "BOSTAN_INSTANCE_ID" : "PAPERCLIP_INSTANCE_ID";
+    throw new Error(`Invalid ${label} '${raw}'.`);
   }
   return raw;
 }

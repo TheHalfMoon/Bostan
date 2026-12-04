@@ -820,12 +820,7 @@ export async function referencedSourceContentSignature(
 }
 
 function defaultPaperclipInstanceDir(): string {
-  const home = process.env.PAPERCLIP_HOME?.trim() || path.join(os.homedir(), ".paperclip");
-  const instanceId = process.env.PAPERCLIP_INSTANCE_ID?.trim() || "default";
-  return resolveBostanInstanceRootForAdapter({
-    homeDir: home,
-    instanceId,
-  });
+  return resolveBostanInstanceRootForAdapter();
 }
 
 function defaultStateDir(companyId: string, agentId: string): string {

@@ -68,7 +68,7 @@ export function resolveTelemetryConfig(
 ): TelemetryConfig {
   const caps = resolveCaps(fileConfig);
 
-  if (process.env.PAPERCLIP_TELEMETRY_DISABLED === "1") {
+  if (process.env.BOSTAN_TELEMETRY_DISABLED === "1" || process.env.PAPERCLIP_TELEMETRY_DISABLED === "1") {
     return { enabled: false, ...caps };
   }
   if (process.env.DO_NOT_TRACK === "1") {

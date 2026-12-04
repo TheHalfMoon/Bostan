@@ -196,7 +196,7 @@ export async function mcpAccessToken(raw: string) {
   const file = credentialPath(resource);
   return withMcpCredentialLock(file, async () => {
     const credential = await readCredential(file);
-    if (!credential || credential.resource !== resource || credential.issuer !== new URL(resource).origin) throw new Error("Connect first with paperclipai mcp login --device --url <MCP URL>.");
+    if (!credential || credential.resource !== resource || credential.issuer !== new URL(resource).origin) throw new Error("Connect first with bostan mcp login --device --url <MCP URL>.");
     if (credential.expiresAt > Date.now() + 30_000) return credential.accessToken;
     if (!credential.refreshToken) throw new Error("Bostan access expired. Sign in again.");
     // Validate issuer discovery again before sending a stored credential.

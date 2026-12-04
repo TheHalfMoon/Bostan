@@ -69,7 +69,11 @@ export function announcementFeedService(options: AnnouncementFeedOptions) {
   };
 
   function endpoint() {
-    const url = new URL(options.feedUrl ?? DEFAULT_ANNOUNCEMENT_FEED_URL);
+    const configured = (options.feedUrl ?? DEFAULT_ANNOUNCEMENT_FEED_URL).trim();
+    if (!configured) {
+      throw new Error("Announcement feed URL is not configured");
+    }
+    const url = new URL(configured);
     if (url.protocol !== "https:" || url.username || url.password || url.hash || url.search) {
       throw new Error("Announcement feed must be an HTTPS URL without credentials, query, or fragment");
     }
@@ -133,7 +137,7 @@ export function announcementFeedService(options: AnnouncementFeedOptions) {
   }
 
   async function current() {
-    if (options.enabled === false) return null;
+    if (options.enabled === false || !(options.feedUrl ?? DEFAULT_ANNOUNCEMENT_FEED_URL).trim()) return null;
     if (pending) await pending;
     else if (now() >= nextCheck) {
       pending = refresh().finally(() => { pending = null; });

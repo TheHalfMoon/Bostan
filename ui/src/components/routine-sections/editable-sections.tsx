@@ -455,7 +455,8 @@ export function SecretsSection() {
     <div className="space-y-4">
       <div className="rounded-md border border-border bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
         Routine secrets apply to every task this routine creates. They override matching keys in
-        project and agent env. <span className="font-mono">PAPERCLIP_*</span> names are reserved.
+        project and agent env. <span className="font-mono">BOSTAN_*</span> (and legacy{" "}
+        <span className="font-mono">PAPERCLIP_*</span>) names are reserved.
       </div>
 
 

@@ -2411,7 +2411,7 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
               });
         } catch {
           cleanupError =
-            "Disconnected locally. Provider registrations could not be removed; remove Paperclip's webhook and runtime key in AgentMail.";
+            "Disconnected locally. Provider registrations could not be removed; remove Bostan's webhook and runtime key in AgentMail.";
         }
         const bindings = await db
           .select()

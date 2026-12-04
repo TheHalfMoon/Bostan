@@ -10,9 +10,11 @@ function findConfigFileFromAncestors(startDir: string): string | null {
   let currentDir = absoluteStartDir;
 
   while (true) {
-    const candidate = path.resolve(currentDir, ".paperclip", PAPERCLIP_CONFIG_BASENAME);
-    if (fs.existsSync(candidate)) {
-      return candidate;
+    for (const dirName of [".bostan", ".paperclip"]) {
+      const candidate = path.resolve(currentDir, dirName, PAPERCLIP_CONFIG_BASENAME);
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
     }
 
     const nextDir = path.resolve(currentDir, "..");
@@ -25,7 +27,8 @@ function findConfigFileFromAncestors(startDir: string): string | null {
 
 export function resolveBostanConfigPath(overridePath?: string): string {
   if (overridePath) return path.resolve(overridePath);
-  if (process.env.PAPERCLIP_CONFIG) return path.resolve(process.env.PAPERCLIP_CONFIG);
+  const envConfigPath = process.env.BOSTAN_CONFIG?.trim() || process.env.PAPERCLIP_CONFIG?.trim();
+  if (envConfigPath) return path.resolve(envConfigPath);
   return findConfigFileFromAncestors(process.cwd()) ?? resolveDefaultConfigPath();
 }
 

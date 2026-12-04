@@ -3249,7 +3249,10 @@ async function coordinateIssueListGet(input: {
         identicalInFlightCount,
         windowMs: now - existing.startedAt,
         referer: safeRefererPath(input.req),
-        visibilityHint: input.req.header("x-paperclip-tab-visible") ?? null,
+        visibilityHint:
+          input.req.header("x-bostan-tab-visible") ??
+          input.req.header("x-paperclip-tab-visible") ??
+          null,
       };
       logger.warn(event, "request_storm_detected");
       input.diagnostics?.onStormDetected?.(event);
@@ -3352,7 +3355,10 @@ function logIssueListRequest(input: {
         cacheStatus: input.cacheStatus,
         etagOutcome: input.etagOutcome,
         referer: safeRefererPath(input.req),
-        visibilityHint: input.req.header("x-paperclip-tab-visible") ?? null,
+        visibilityHint:
+          input.req.header("x-bostan-tab-visible") ??
+          input.req.header("x-paperclip-tab-visible") ??
+          null,
       },
       "safe authenticated GET observed",
     );

@@ -122,7 +122,7 @@ When your task produces a user-inspectable deliverable file, follow the Bostan s
 7. Name the three data paths correctly.
 This repo has three separate data paths. Do not confuse them. Match a change to a path by its file path, not by the word "observability" or "telemetry" alone.
 
-- **Telemetry** is the Bostan first-party event system. It is opt-out and it sends data to a Bostan endpoint by default. Its paths are:
+- **Telemetry** is the Bostan first-party event system. It is strictly opt-in (`BOSTAN_TELEMETRY_OPT_IN=1` + config consent + explicit `BOSTAN_TELEMETRY_ENDPOINT`) and sends zero data by default. Its paths are:
   - `packages/shared/src/telemetry/`
   - the generated contract `packages/shared/src/telemetry/generated/paperclip-telemetry.ts`
   - each caller of `packages/shared/src/telemetry/events.ts` or `packages/shared/src/telemetry/client.ts`

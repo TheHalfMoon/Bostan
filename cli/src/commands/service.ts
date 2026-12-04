@@ -25,6 +25,7 @@ async function resolveManager(opts: CommonOptions): Promise<ServiceManager | nul
 }
 
 function healthUrl(instanceId: string): string {
+  process.env.BOSTAN_INSTANCE_ID = instanceId;
   process.env.PAPERCLIP_INSTANCE_ID = instanceId;
   const config = readConfig(resolveConfigPath());
   return buildLocalHealthUrl(config?.server.host, config?.server.port ?? 3100);

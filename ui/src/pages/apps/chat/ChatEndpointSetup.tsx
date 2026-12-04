@@ -633,7 +633,7 @@ function ChatSdkEndpointSetup() {
         {endpoint && isSlack && !automaticSlack && step === 4 && (
           <SlackIdentityStep
             endpointId={endpoint.id}
-            command={endpoint.setup?.slackApp?.command ?? endpoint.setup?.command ?? "/paperclip"}
+            command={endpoint.setup?.slackApp?.command ?? endpoint.setup?.command ?? "/bostan"}
             testStartedAt={endpoint.setup?.testStartedAt}
             onSaveExit={() => navigate("/apps")}
             onConnected={() => {
@@ -870,7 +870,7 @@ function ProviderConnectStep({
   const slackBotName = slackApp.botName.trim();
   const slackCommand = slackApp.command.trim();
   const slackWebhookUrl =
-    endpoint.setup?.webhookUrl ?? "<paperclip-webhook-url>";
+    endpoint.setup?.webhookUrl ?? "<bostan-webhook-url>";
   const slackManifest = JSON.stringify(buildSlackAppManifest({
     app: { appName: slackAppName, botName: slackBotName, command: slackCommand }, agentName,
     webhookUrl: slackWebhookUrl,
@@ -911,7 +911,7 @@ function ProviderConnectStep({
       ],
       webApplicationInfo: {
         id: teamsClientId,
-        resource: "https://paperclip.ing",
+        resource: "https://bostan.example",
       },
       authorization: {
         permissions: {

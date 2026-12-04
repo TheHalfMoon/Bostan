@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  LEGACY_MANAGED_SHIM_MARKER,
   MANAGED_SHIM_MARKER,
   readInstallManifest,
   resolveInstallStorePaths,
@@ -23,6 +24,7 @@ function hasManagedArtifacts(paths: InstallStorePaths): boolean {
     paths.markerPath,
     paths.currentPath,
     paths.shimPath,
+    paths.legacyShimPath,
   ].some((entry) => fs.existsSync(entry));
   if (persistentArtifacts) return true;
   try {
@@ -113,14 +115,20 @@ export function managedInstallChecks(
   );
 
   let shimValid = false;
-  try {
-    shimValid = fs.readFileSync(paths.shimPath, "utf8").includes(MANAGED_SHIM_MARKER);
-  } catch {
-    shimValid = false;
+  let activeShimPath = paths.shimPath;
+  for (const candidateShim of [paths.shimPath, paths.legacyShimPath]) {
+    try {
+      const contents = fs.readFileSync(candidateShim, "utf8");
+      if (contents.includes(MANAGED_SHIM_MARKER) || contents.includes(LEGACY_MANAGED_SHIM_MARKER)) {
+        shimValid = true;
+        activeShimPath = candidateShim;
+        break;
+      }
+    } catch {}
   }
   results.push(
     shimValid
-      ? { name: "Managed install shim", status: "pass", message: paths.shimPath }
+      ? { name: "Managed install shim", status: "pass", message: activeShimPath }
       : {
           name: "Managed install shim",
           status: "fail",

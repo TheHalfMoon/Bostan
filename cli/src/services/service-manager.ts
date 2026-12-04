@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -74,9 +74,15 @@ function escapeRegExp(value: string): string {
 }
 
 export function resolveServiceShimPath(homeDir = os.homedir()): string {
-  return process.env.BOSTAN_SHIM_PATH?.trim() ||
-    process.env.PAPERCLIP_SHIM_PATH?.trim() ||
-    path.join(homeDir, ".local", "bin", "paperclipai");
+  const fromEnv =
+    process.env.BOSTAN_SHIM_PATH?.trim() ||
+    process.env.PAPERCLIP_SHIM_PATH?.trim();
+  if (fromEnv) return fromEnv;
+  const bostanShim = path.join(homeDir, ".local", "bin", "bostan");
+  const legacyShim = path.join(homeDir, ".local", "bin", "paperclipai");
+  if (existsSync(bostanShim)) return bostanShim;
+  if (existsSync(legacyShim)) return legacyShim;
+  return bostanShim;
 }
 
 // The installed definition, not the current environment, is the truth
@@ -119,10 +125,18 @@ export async function isExecutableFile(filePath: string): Promise<boolean> {
 }
 
 export function systemdServiceName(instanceId: string): string {
+  return instanceId === "default" ? "bostan.service" : `bostan-${instanceId}.service`;
+}
+
+export function legacySystemdServiceName(instanceId: string): string {
   return instanceId === "default" ? "paperclipai.service" : `paperclipai-${instanceId}.service`;
 }
 
 export function launchdServiceName(instanceId: string): string {
+  return instanceId === "default" ? "ai.bostan.app" : `ai.bostan.app.${instanceId}`;
+}
+
+export function legacyLaunchdServiceName(instanceId: string): string {
   return instanceId === "default" ? "ing.paperclip.paperclipai" : `ing.paperclip.paperclipai.${instanceId}`;
 }
 
@@ -137,6 +151,9 @@ StartLimitBurst=5
 Type=notify
 NotifyAccess=all
 ExecStart="${escapeSystemd(input.shimPath)}" run --instance "${escapeSystemd(input.instanceId)}"
+Environment="BOSTAN_SERVICE_MANAGED=1"
+Environment="BOSTAN_INSTANCE_ID=${escapeSystemd(input.instanceId)}"
+Environment="BOSTAN_HOME=${escapeSystemd(input.homeDir)}"
 Environment="PAPERCLIP_SERVICE_MANAGED=1"
 Environment="PAPERCLIP_INSTANCE_ID=${escapeSystemd(input.instanceId)}"
 Environment="PAPERCLIP_HOME=${escapeSystemd(input.homeDir)}"
@@ -150,8 +167,8 @@ WantedBy=default.target
 `;
 }
 
-export function renderLaunchdPlist(input: { instanceId: string; shimPath: string; homeDir: string; stdoutPath: string; stderrPath: string }): string {
-  const label = launchdServiceName(input.instanceId);
+export function renderLaunchdPlist(input: { instanceId: string; shimPath: string; homeDir: string; stdoutPath: string; stderrPath: string; serviceName?: string }): string {
+  const label = input.serviceName ?? launchdServiceName(input.instanceId);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -163,6 +180,9 @@ export function renderLaunchdPlist(input: { instanceId: string; shimPath: string
   </array>
   <key>EnvironmentVariables</key>
   <dict>
+    <key>BOSTAN_SERVICE_MANAGED</key><string>1</string>
+    <key>BOSTAN_INSTANCE_ID</key><string>${escapeXml(input.instanceId)}</string>
+    <key>BOSTAN_HOME</key><string>${escapeXml(input.homeDir)}</string>
     <key>PAPERCLIP_SERVICE_MANAGED</key><string>1</string>
     <key>PAPERCLIP_INSTANCE_ID</key><string>${escapeXml(input.instanceId)}</string>
     <key>PAPERCLIP_HOME</key><string>${escapeXml(input.homeDir)}</string>
@@ -209,8 +229,12 @@ export class SystemdServiceManager implements ServiceManager {
   readonly definitionPath: string;
 
   constructor(readonly instanceId: string, private readonly runner: CommandRunner = defaultCommandRunner, private readonly homeDir = resolveBostanHomeDir(), private readonly shimPath = resolveServiceShimPath(), userHomeDir = os.homedir()) {
-    this.serviceName = systemdServiceName(instanceId);
-    this.definitionPath = path.join(userHomeDir, ".config", "systemd", "user", this.serviceName);
+    const unitDir = path.join(userHomeDir, ".config", "systemd", "user");
+    const primaryName = systemdServiceName(instanceId);
+    const legacyName = legacySystemdServiceName(instanceId);
+    const useLegacy = !existsSync(path.join(unitDir, primaryName)) && existsSync(path.join(unitDir, legacyName));
+    this.serviceName = useLegacy ? legacyName : primaryName;
+    this.definitionPath = path.join(unitDir, this.serviceName);
   }
 
   renderDefinition(): string {
@@ -284,14 +308,18 @@ export class LaunchdServiceManager implements ServiceManager {
   private readonly stderrPath: string;
 
   constructor(readonly instanceId: string, private readonly runner: CommandRunner = defaultCommandRunner, private readonly homeDir = resolveBostanHomeDir(), private readonly shimPath = resolveServiceShimPath(), userHomeDir = os.homedir()) {
-    this.serviceName = launchdServiceName(instanceId);
-    this.definitionPath = path.join(userHomeDir, "Library", "LaunchAgents", `${this.serviceName}.plist`);
+    const launchAgentsDir = path.join(userHomeDir, "Library", "LaunchAgents");
+    const primaryName = launchdServiceName(instanceId);
+    const legacyName = legacyLaunchdServiceName(instanceId);
+    const useLegacy = !existsSync(path.join(launchAgentsDir, `${primaryName}.plist`)) && existsSync(path.join(launchAgentsDir, `${legacyName}.plist`));
+    this.serviceName = useLegacy ? legacyName : primaryName;
+    this.definitionPath = path.join(launchAgentsDir, `${this.serviceName}.plist`);
     const logDir = path.join(homeDir, "instances", instanceId, "logs");
     this.stdoutPath = path.join(logDir, "service.log");
     this.stderrPath = path.join(logDir, "service.err.log");
   }
 
-  renderDefinition(): string { return renderLaunchdPlist({ instanceId: this.instanceId, shimPath: this.shimPath, homeDir: this.homeDir, stdoutPath: this.stdoutPath, stderrPath: this.stderrPath }); }
+  renderDefinition(): string { return renderLaunchdPlist({ instanceId: this.instanceId, shimPath: this.shimPath, homeDir: this.homeDir, stdoutPath: this.stdoutPath, stderrPath: this.stderrPath, serviceName: this.serviceName }); }
 
   async installedExecutablePath(): Promise<string | null> {
     try {
@@ -362,9 +390,9 @@ export async function detectServiceManager(input: { instanceId?: string; platfor
 }
 
 export async function assertForegroundRunAllowed(instanceId: string, force = false, detector: typeof detectServiceManager = detectServiceManager): Promise<void> {
-  if (force || process.env.PAPERCLIP_SERVICE_MANAGED === "1") return;
+  if (force || process.env.BOSTAN_SERVICE_MANAGED === "1" || process.env.PAPERCLIP_SERVICE_MANAGED === "1") return;
   const detection = await detector({ instanceId });
   if (!detection.supported) return;
   const status = await detection.manager.status();
-  if (status.active) throw new Error(`Bostan instance '${instanceId}' is already running as ${status.serviceName}. Use 'paperclipai service status --instance ${instanceId}' or pass --force to bypass this safety check.`);
+  if (status.active) throw new Error(`Bostan instance '${instanceId}' is already running as ${status.serviceName}. Use 'bostan service status --instance ${instanceId}' or pass --force to bypass this safety check.`);
 }

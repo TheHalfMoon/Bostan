@@ -4,7 +4,12 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { auditBostanIdentityFiles, scanBostanIdentityCheckout } from "./bostan-identity-audit.mjs";
+import {
+  auditBostanIdentityFiles,
+  scanBostanIdentityCheckout,
+  validateBostanIdentityExceptions,
+} from "./bostan-identity-audit.mjs";
+import zlib from "node:zlib";
 
 test("finds donor names in source and configuration content", () => {
   const report = auditBostanIdentityFiles([
@@ -31,7 +36,7 @@ test("allows only the exact documented compatibility path and token", () => {
     id: "github-review-compat",
     match: "Paperclip Review",
     paths: ["ui/setup.ts"],
-    category: "external-integration-compatibility",
+    category: "compatibility-alias",
   }];
   const report = auditBostanIdentityFiles([
     { path: "ui/setup.ts", contents: "Require Paperclip Review on the protected branch." },
@@ -48,7 +53,7 @@ test("supports a scoped legacy namespace pattern without allowing other paths", 
     id: "legacy-env",
     match: "PAPERCLIP_*",
     paths: ["cli/env.ts"],
-    category: "user-configuration-compatibility",
+    category: "compatibility-alias",
   }];
   const report = auditBostanIdentityFiles([
     { path: "cli/env.ts", contents: "PAPERCLIP_AGENT_JWT_SECRET" },
@@ -56,6 +61,21 @@ test("supports a scoped legacy namespace pattern without allowing other paths", 
   ], exceptions);
   assert.equal(report.exceptedCount, 1);
   assert.equal(report.unresolvedCount, 1);
+});
+
+test("an approved compatibility token does not allow other tokens on the same line", () => {
+  const report = auditBostanIdentityFiles([
+    { path: "cli/env.ts", contents: "PAPERCLIP_AGENT_JWT_SECRET = 'Paperclip';" },
+  ], [{
+    id: "legacy-env",
+    match: "PAPERCLIP_*",
+    paths: ["cli/env.ts"],
+    category: "compatibility-alias",
+  }]);
+
+  assert.equal(report.exceptedCount, 1);
+  assert.equal(report.unresolvedCount, 1);
+  assert.equal(report.findings.find((finding) => !finding.exceptionId)?.token, "Paperclip");
 });
 
 test("skips binary and oversized artifacts instead of decoding them as text", () => {
@@ -188,4 +208,191 @@ test("bounds cumulative ASAR reads independently of the size of each member", (t
   const report = scanBostanIdentityCheckout(root, ["app.asar"]);
   assert.equal(report.binaryFileCount, 4);
   assert.deepEqual(report.coverageGaps.at(-1), { path: "app.asar!/file-4.txt", code: "ASAR_COPY_BUDGET" });
+});
+
+test("scans valid PNG metadata and gzip payloads cleanly while failing closed on corrupt PNG headers", (t) => {
+  const root = artifactCheckout(t);
+  const validPng = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]),
+    Buffer.from("IHDR\x00\x00\x00\x01\x00\x00\x00\x01tEXtAuthor\x00Paperclip Studio", "latin1"),
+  ]);
+  const badPng = Buffer.from("NOT_A_PNG_FILE_Paperclip");
+  const gzipped = zlib.gzipSync(Buffer.from("title: Paperclip Desktop\n"));
+
+  fs.writeFileSync(path.join(root, "good.png"), validPng);
+  fs.writeFileSync(path.join(root, "bad.png"), badPng);
+  fs.writeFileSync(path.join(root, "archive.txt.gz"), gzipped);
+  execFileSync("git", ["add", "good.png", "bad.png", "archive.txt.gz"], { cwd: root });
+
+  const report = scanBostanIdentityCheckout(root);
+  assert.equal(report.binaryFileCount, 3);
+  assert.equal(report.coverageComplete, false);
+  assert.deepEqual(report.coverageGaps, [{ path: "bad.png", code: "BINARY_INVALID_HEADER" }]);
+  assert.deepEqual(
+    report.findings.map(({ path: p, source, token }) => [p, source, token]),
+    [
+      ["archive.txt.gz", "binary-content", "Paperclip"],
+      ["good.png", "binary-content", "Paperclip"],
+    ],
+  );
+});
+
+test("scans PE executable UTF-16LE VS_VERSION_INFO strings", (t) => {
+  const root = artifactCheckout(t);
+  const peHeaderOffset = 0x80;
+  const dosStub = Buffer.alloc(peHeaderOffset + 64, 0);
+  dosStub[0] = 0x4d; // 'M'
+  dosStub[1] = 0x5a; // 'Z'
+  dosStub.writeUInt32LE(peHeaderOffset, 0x3c);
+  dosStub.write("PE\0\0", peHeaderOffset, "latin1");
+  const utf16VersionInfo = Buffer.from("ProductName\0Paperclip Desktop\0", "utf16le");
+  fs.writeFileSync(path.join(root, "sample.exe"), Buffer.concat([dosStub, utf16VersionInfo]));
+  execFileSync("git", ["add", "sample.exe"], { cwd: root });
+
+  const report = scanBostanIdentityCheckout(root);
+  assert.equal(report.coverageComplete, true);
+  assert.equal(report.binaryFileCount, 1);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].path, "sample.exe");
+  assert.equal(report.findings[0].source, "binary-content");
+  assert.equal(report.findings[0].token, "Paperclip");
+});
+
+test("validates 9-category exception taxonomy and rejects defect categories or wildcard globs", () => {
+  assert.doesNotThrow(() =>
+    validateBostanIdentityExceptions([
+      {
+        id: "valid-alias",
+        match: "PAPERCLIP_*",
+        paths: ["cli/src/config/env.ts"],
+        category: "compatibility-alias",
+        reason: "Retains legacy env compatibility alongside BOSTAN_*.",
+      },
+    ]),
+  );
+
+  for (const defectCategory of ["inherited-product-branding", "bostan-identifier-migration"]) {
+    assert.throws(
+      () =>
+        validateBostanIdentityExceptions([
+          {
+            id: "defect-not-allowed",
+            match: "Paperclip",
+            paths: ["ui/src/App.tsx"],
+            category: defectCategory,
+            reason: "Not an acceptable exception",
+          },
+        ]),
+      /cannot be excepted/,
+    );
+  }
+
+  for (const badPath of ["ui/*", "ui/**", "ui/src/", "ui\\src\\App.tsx"]) {
+    assert.throws(
+      () =>
+        validateBostanIdentityExceptions([
+          {
+            id: "bad-path",
+            match: "paperclip",
+            paths: [badPath],
+            category: "false-positive",
+            reason: "Invalid path check",
+          },
+        ]),
+      /invalid or wildcard path/,
+    );
+  }
+
+  for (const badMatch of ["*", "*paperclip*", "*Paperclip*", "paperclip"]) {
+    assert.throws(
+      () =>
+        validateBostanIdentityExceptions([
+          {
+            id: `overbroad-${badMatch}`,
+            match: badMatch,
+            paths: ["ui/src/App.tsx"],
+            category: "compatibility-alias",
+            reason: "Must fail validation",
+          },
+        ]),
+      /catch-all|un-scoped/,
+    );
+  }
+
+  for (const strictCategory of ["historical-record", "external-dependency-name", "generated-artifact"]) {
+    for (const badMatch of ["*", "*paperclip*"]) {
+      assert.throws(
+        () =>
+          validateBostanIdentityExceptions([
+            {
+              id: `catchall-${strictCategory}-${badMatch}`,
+              match: badMatch,
+              paths: ["ui/src/App.tsx"],
+              category: strictCategory,
+              reason: "Must fail validation across all categories",
+            },
+          ]),
+        /catch-all/,
+      );
+    }
+  }
+});
+
+test("scopes commentOnly and compound-identifier exceptions without hiding adjacent Paperclip branding", () => {
+  const report = auditBostanIdentityFiles(
+    [
+      {
+        path: "server/src/example.ts",
+        contents: [
+          "// Legacy Paperclip compatibility note",
+          "export const resolvePaperclipHome = () => '.paperclip';",
+          "export const html = '<p>Returning to Paperclip</p>';",
+          'export const globWithCode = "/*"; export const label = "Paperclip";',
+        ].join("\n"),
+      },
+    ],
+    [
+      {
+        id: "comment-only",
+        match: "paperclip",
+        commentOnly: true,
+        paths: ["server/src/example.ts"],
+        category: "compatibility-alias",
+      },
+      {
+        id: "ts-compound",
+        match: "Paperclip",
+        matchMode: "compound-identifier",
+        matchContext: true,
+        paths: ["server/src/example.ts"],
+        category: "compatibility-alias",
+      },
+      {
+        id: "dot-dir",
+        match: ".paperclip",
+        paths: ["server/src/example.ts"],
+        category: "compatibility-alias",
+      },
+    ],
+  );
+  assert.equal(report.exceptedCount, 3);
+  assert.equal(report.unresolvedCount, 2);
+  assert.deepEqual(
+    report.findings.filter((f) => f.exceptionId === null).map((f) => [f.line, f.token]),
+    [[3, "Paperclip"], [4, "Paperclip"]],
+  );
+});
+
+test("rejects PE executables whose e_lfanew offset lacks a real PE signature", (t) => {
+  const root = artifactCheckout(t);
+  const badExe = Buffer.alloc(128, 0);
+  badExe[0] = 0x4d;
+  badExe[1] = 0x5a;
+  badExe.writeUInt32LE(512, 0x3c); // e_lfanew past file end without PE\0\0
+  fs.writeFileSync(path.join(root, "spoofed.exe"), badExe);
+  execFileSync("git", ["add", "spoofed.exe"], { cwd: root });
+
+  const report = scanBostanIdentityCheckout(root);
+  assert.equal(report.coverageComplete, false);
+  assert.deepEqual(report.coverageGaps, [{ path: "spoofed.exe", code: "BINARY_INVALID_HEADER" }]);
 });

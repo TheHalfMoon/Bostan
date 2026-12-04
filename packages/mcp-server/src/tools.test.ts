@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PaperclipApiClient } from "./client.js";
+import { readConfigFromEnv } from "./config.js";
 import { createToolDefinitions } from "./tools.js";
 
 function makeClient() {
@@ -417,5 +418,63 @@ describe("Bostan MCP tools", () => {
     });
 
     expect(response.content[0]?.text).toContain("must not contain '..'");
+  });
+
+  it("registers canonical bostan* tools alongside paperclip* compatibility aliases", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockJsonResponse({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const names = new Set(createToolDefinitions(makeClient()).map((tool) => tool.name));
+    expect(names.has("bostanMe")).toBe(true);
+    expect(names.has("bostanListIssues")).toBe(true);
+    expect(names.has("bostanUpdateIssue")).toBe(true);
+    expect(names.has("bostanApiRequest")).toBe(true);
+    expect(names.has("paperclipUpdateIssue")).toBe(true);
+
+    await getTool("bostanUpdateIssue").execute({ issueId: "PAP-1135", status: "done" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers BOSTAN_* env vars and falls back to PAPERCLIP_* aliases", () => {
+    expect(readConfigFromEnv({
+      BOSTAN_API_URL: "http://127.0.0.1:4100",
+      PAPERCLIP_API_URL: "http://127.0.0.1:3100",
+      BOSTAN_API_KEY: "bostan-key",
+      PAPERCLIP_API_KEY: "legacy-key",
+      BOSTAN_COMPANY_ID: "comp-bostan",
+      PAPERCLIP_COMPANY_ID: "comp-legacy",
+    })).toEqual({
+      apiUrl: "http://127.0.0.1:4100/api",
+      apiKey: "bostan-key",
+      companyId: "comp-bostan",
+      agentId: null,
+      runId: null,
+    });
+
+    expect(readConfigFromEnv({
+      PAPERCLIP_API_URL: "http://127.0.0.1:3100",
+      PAPERCLIP_API_KEY: "legacy-key",
+    })).toEqual({
+      apiUrl: "http://127.0.0.1:3100/api",
+      apiKey: "legacy-key",
+      companyId: null,
+      agentId: null,
+      runId: null,
+    });
+  });
+
+  it("reads BOSTAN_RUNTIME_TOOLS_* first for runtime connection tools", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(mockJsonResponse({ matches: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("BOSTAN_RUNTIME_TOOLS_CONNECTIONS_SEARCH_URL", "http://127.0.0.1:4100/runtime/search");
+    vi.stubEnv("PAPERCLIP_RUNTIME_TOOLS_CONNECTIONS_SEARCH_URL", "http://127.0.0.1:3100/runtime/search");
+    vi.stubEnv("BOSTAN_RUNTIME_TOOLS_TOKEN", "rt-token");
+
+    try {
+      await getTool("connections_search").execute({ query: "github" });
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://127.0.0.1:4100/runtime/search");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

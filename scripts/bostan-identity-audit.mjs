@@ -3,10 +3,30 @@ import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanBostanIdentityAsar } from "./bostan-identity-asar.mjs";
+import {
+  inspectBinaryBuffer,
+  inspectBinaryFile,
+  isKnownBinaryExtension,
+} from "./bostan-identity-binary.mjs";
 
 const MAX_TEXT_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_ASAR_CONTENT_FINDINGS = 4096;
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+
+export const ALLOWED_EXCEPTION_CATEGORIES = new Set([
+  "required-legal-attribution",
+  "external-dependency-name",
+  "historical-record",
+  "compatibility-alias",
+  "generated-artifact",
+  "binary-content",
+  "false-positive",
+]);
+
+export const FORBIDDEN_DEFECT_CATEGORIES = new Set([
+  "inherited-product-branding",
+  "bostan-identifier-migration",
+]);
 const IDENTITY_PATTERNS = [
   { id: "paperclip-upstream-repository", expression: /paperclipai\/paperclip/gi },
   { id: "paperclip-package-scope", expression: /@paperclipai\/[a-z0-9._-]+/gi },
@@ -16,7 +36,7 @@ const IDENTITY_PATTERNS = [
   { id: "paperclipai-name", expression: /paperclipai/gi },
   { id: "paperclip-wordmark", expression: /paperclip/gi },
 ];
-const GIT_GREP_PATTERN = "paperclipai/paperclip|@paperclipai/[a-z0-9._-]+|PAPERCLIP_[A-Z0-9_]+|\\.paperclip|Paperclip Review|paperclipai|paperclip";
+const GIT_GREP_PATTERN = "paperclipai/paperclip|@paperclipai/[a-z0-9._-]+|PAPERCLIP_[A-Z0-9_]+|\\.paperclip\\b|Paperclip Review|paperclipai|paperclip";
 
 function identityTokens(value) {
   return [...value.matchAll(new RegExp(GIT_GREP_PATTERN, "gi"))];
@@ -26,15 +46,280 @@ function patternForToken(token) {
   return IDENTITY_PATTERNS.find((entry) => new RegExp(entry.expression.source, "i").test(token));
 }
 
-function exceptionMatches(exception, pathname, line) {
-  if (!exception || !Array.isArray(exception.paths) || !exception.paths.includes(pathname)) return false;
-  const escaped = String(exception.match ?? "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
-  if (!escaped) return false;
-  return new RegExp(escaped, "i").test(line);
+const VALID_MATCH_MODES = new Set(["exact", "compound-identifier"]);
+
+function isContextPunctuationBridge(ch) {
+  return ch === "." || ch === ":" || ch === "/";
 }
 
-function* contentFindings(pathname, content, exceptions) {
-  let line = 1;
+function extractContextToken(source, startIndex, tokenLength) {
+  let left = startIndex;
+  while (left > 0) {
+    const ch = source[left - 1];
+    if (/[A-Za-z0-9_-]/.test(ch)) {
+      left -= 1;
+    } else if (ch === "@" && left === startIndex && /[A-Za-z0-9_-]/.test(source[startIndex] ?? "")) {
+      left -= 1;
+    } else if (
+      isContextPunctuationBridge(ch) &&
+      left === startIndex &&
+      left >= 2 &&
+      /[A-Za-z0-9_-]/.test(source[left - 2])
+    ) {
+      left -= 1;
+    } else {
+      break;
+    }
+  }
+  let right = startIndex + tokenLength;
+  while (right < source.length) {
+    const ch = source[right];
+    if (/[A-Za-z0-9_-]/.test(ch)) {
+      right += 1;
+    } else if (
+      isContextPunctuationBridge(ch) &&
+      right === startIndex + tokenLength &&
+      right + 1 < source.length &&
+      /[A-Za-z0-9_-]/.test(source[right + 1])
+    ) {
+      right += 1;
+    } else {
+      break;
+    }
+  }
+  return source.slice(left, right);
+}
+
+function isCommentPosition(content, pathname, index, lineStart, lineText) {
+  const offsetInLine = index - lineStart;
+  const trimmed = lineText.trimStart();
+  const ext = path.extname(pathname).toLowerCase();
+  const isMarkdown = ext === ".md" || ext === ".mdx";
+  if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+    return true;
+  }
+  if (!isMarkdown && trimmed.startsWith("#") && !trimmed.startsWith("#!")) {
+    return true;
+  }
+  if (trimmed.startsWith("{/*")) {
+    return true;
+  }
+  // Check single-line //, inline /* ... */, and <!-- ... --> comments without letting
+  // quoted string literals (e.g. `const glob = "/*";`) open a comment span.
+  let quote = null;
+  let inBlockComment = false;
+  let inHtmlComment = false;
+  for (let i = 0; i < offsetInLine; i += 1) {
+    const ch = lineText[i];
+    if (inBlockComment) {
+      if (ch === "*" && lineText[i + 1] === "/") {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inHtmlComment) {
+      if (ch === "-" && lineText.startsWith("-->", i)) {
+        inHtmlComment = false;
+        i += 2;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\" && quote !== "`") {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "/" && lineText[i + 1] === "/" && (i === 0 || !/[A-Za-z0-9_:]/.test(lineText[i - 1]))) {
+      return true;
+    }
+    if (ch === "/" && lineText[i + 1] === "*") {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "<" && lineText.startsWith("<!--", i)) {
+      inHtmlComment = true;
+      i += 3;
+      continue;
+    }
+  }
+  return inBlockComment || inHtmlComment;
+}
+
+function extractLineMeta(content, index, pathname, source) {
+  const prevNl = content.lastIndexOf("\n", index - 1);
+  const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+  const rawEnd = content.indexOf("\n", index);
+  const lineEnd = rawEnd === -1 ? content.length : rawEnd;
+  const lineText = content.slice(lineStart, lineEnd).replace(/\r$/, "");
+  const isComment = source === "content" ? isCommentPosition(content, pathname, index, lineStart, lineText) : false;
+  return { lineText, isComment };
+}
+
+function compileExceptionIndex(exceptions) {
+  const byPath = new Map();
+  for (const entry of exceptions) {
+    if (!entry || !Array.isArray(entry.paths)) continue;
+    const escaped = String(entry.match ?? "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+    if (!escaped) continue;
+    const compiled = {
+      id: entry.id,
+      category: entry.category,
+      caseSensitive: entry.caseSensitive === true,
+      matchContext: entry.matchContext === true,
+      matchMode: entry.matchMode === "compound-identifier" ? "compound-identifier" : "exact",
+      commentOnly: entry.commentOnly === true,
+      lineMatches: Array.isArray(entry.lineMatches) ? entry.lineMatches : null,
+      regex: new RegExp(`^${escaped}$`, entry.caseSensitive === true ? "" : "i"),
+    };
+    for (const pathname of entry.paths) {
+      let list = byPath.get(pathname);
+      if (!list) {
+        list = [];
+        byPath.set(pathname, list);
+      }
+      list.push(compiled);
+    }
+  }
+  return byPath;
+}
+
+function findMatchingException(exceptionIndex, pathname, finding) {
+  const candidates = exceptionIndex.get(pathname);
+  if (!candidates) return null;
+  for (const entry of candidates) {
+    if (entry.commentOnly && (finding.source !== "content" || !finding.isComment)) {
+      continue;
+    }
+    if (entry.lineMatches) {
+      if (finding.source !== "content") continue;
+      if (!entry.lineMatches.some((phrase) => finding.lineText.includes(phrase))) {
+        continue;
+      }
+    }
+    if (entry.matchMode === "compound-identifier") {
+      if (
+        !/^[A-Za-z0-9_$]+$/.test(finding.contextToken) ||
+        finding.contextToken.length <= finding.token.length
+      ) {
+        continue;
+      }
+    }
+    const target =
+      entry.matchMode === "compound-identifier" || !entry.matchContext
+        ? finding.token
+        : finding.contextToken;
+    if (entry.regex.test(target)) return entry;
+  }
+  return null;
+}
+
+function assertSafeScopedPaths(paths, id) {
+  if (!Array.isArray(paths) || paths.length === 0) {
+    throw new Error(`Identity exception '${id}' must define a non-empty paths array.`);
+  }
+  for (const entryPath of paths) {
+    if (
+      typeof entryPath !== "string" ||
+      entryPath.length === 0 ||
+      entryPath.startsWith("/") ||
+      entryPath.endsWith("/") ||
+      entryPath.includes("\\") ||
+      entryPath.includes("*") ||
+      entryPath.includes("?") ||
+      entryPath.split("/").some((segment) => segment === "." || segment === "..")
+    ) {
+      throw new Error(`Identity exception '${id}' contains invalid or wildcard path '${entryPath}'.`);
+    }
+  }
+}
+
+function assertExceptionShape(exception, label) {
+  if (typeof exception.match !== "string" || exception.match.length === 0) {
+    throw new Error(`Identity exception '${label}' must define a non-empty match pattern.`);
+  }
+  if (FORBIDDEN_DEFECT_CATEGORIES.has(exception.category)) {
+    throw new Error(
+      `Identity exception '${label}' uses defect category '${exception.category}', which cannot be excepted.`,
+    );
+  }
+  if (!ALLOWED_EXCEPTION_CATEGORIES.has(exception.category)) {
+    throw new Error(
+      `Identity exception '${label}' uses unsupported category '${exception.category}'.`,
+    );
+  }
+  if (exception.matchMode !== undefined && !VALID_MATCH_MODES.has(exception.matchMode)) {
+    throw new Error(`Identity exception '${label}' uses unsupported matchMode '${exception.matchMode}'.`);
+  }
+  if (exception.lineMatches !== undefined) {
+    if (
+      !Array.isArray(exception.lineMatches) ||
+      exception.lineMatches.length === 0 ||
+      exception.lineMatches.some((item) => typeof item !== "string" || item.trim().length < 10)
+    ) {
+      throw new Error(
+        `Identity exception '${label}' must define non-empty lineMatches strings of at least 10 characters.`,
+      );
+    }
+  }
+  const normalizedMatch = exception.match.toLowerCase();
+  if (normalizedMatch === "*" || normalizedMatch === "*paperclip*") {
+    throw new Error(
+      `Identity exception '${label}' uses catch-all pattern '${exception.match}'. Scope every exception by token, identifier, comment, or exact line.`,
+    );
+  }
+  if (exception.category === "compatibility-alias") {
+    const isNarrowed =
+      exception.caseSensitive === true ||
+      exception.commentOnly === true ||
+      exception.matchMode === "compound-identifier" ||
+      (Array.isArray(exception.lineMatches) && exception.lineMatches.length > 0);
+    if (normalizedMatch === "paperclip" && !isNarrowed) {
+      throw new Error(
+        `Identity exception '${label}' uses un-scoped case-insensitive match '${exception.match}' on compatibility-alias.`,
+      );
+    }
+  }
+  assertSafeScopedPaths(exception.paths, label);
+}
+
+export function validateBostanIdentityExceptions(exceptions) {
+  if (!Array.isArray(exceptions)) {
+    throw new Error("Bostan identity exceptions must be an array.");
+  }
+  const seenIds = new Set();
+  for (const exception of exceptions) {
+    if (!exception || typeof exception.id !== "string" || exception.id.trim().length === 0) {
+      throw new Error("Each Bostan identity exception must have a non-empty string id.");
+    }
+    if (seenIds.has(exception.id)) {
+      throw new Error(`Duplicate Bostan identity exception id '${exception.id}'.`);
+    }
+    seenIds.add(exception.id);
+    if (typeof exception.reason !== "string" || exception.reason.trim().length === 0) {
+      throw new Error(`Identity exception '${exception.id}' must define a non-empty reason.`);
+    }
+    assertExceptionShape(exception, exception.id);
+  }
+}
+
+function validateInlineExceptions(exceptions) {
+  for (const exception of exceptions) {
+    if (!exception) continue;
+    assertExceptionShape(exception, exception.id ?? "inline");
+  }
+}
+
+function* contentFindings(pathname, content, exceptionIndex, source = "content", startLine = 1) {
+  let line = startLine;
   let nextLine = content.indexOf("\n");
   for (const found of content.matchAll(new RegExp(GIT_GREP_PATTERN, "gi"))) {
     while (nextLine !== -1 && nextLine < found.index) {
@@ -42,13 +327,23 @@ function* contentFindings(pathname, content, exceptions) {
       nextLine = content.indexOf("\n", nextLine + 1);
     }
     const token = found[0];
-    const exception = exceptions.find((entry) => exceptionMatches(entry, pathname, token));
-    yield { path: pathname, line, source: "content", pattern: patternForToken(token).id, token,
+    const contextToken = extractContextToken(content, found.index, token.length);
+    const { lineText, isComment } = extractLineMeta(content, found.index, pathname, source);
+    const exception = findMatchingException(exceptionIndex, pathname, {
+      token,
+      source,
+      contextToken,
+      lineText,
+      isComment,
+    });
+    yield { path: pathname, line, source, pattern: patternForToken(token).id, token,
       exceptionId: exception?.id ?? null, category: exception?.category ?? null };
   }
 }
 
 export function auditBostanIdentityFiles(files, exceptions = []) {
+  validateInlineExceptions(exceptions);
+  const exceptionIndex = compileExceptionIndex(exceptions);
   const findings = [];
   let textFileCount = 0;
   let binaryFileCount = 0;
@@ -60,7 +355,14 @@ export function auditBostanIdentityFiles(files, exceptions = []) {
     for (const found of identityTokens(pathExceptionLine)) {
         const token = found[0];
         const pattern = patternForToken(token);
-        const exception = exceptions.find((entry) => exceptionMatches(entry, pathname, token));
+        const contextToken = extractContextToken(pathExceptionLine, found.index, token.length);
+        const exception = findMatchingException(exceptionIndex, pathname, {
+          token,
+          source: "path",
+          contextToken,
+          lineText: pathExceptionLine,
+          isComment: false,
+        });
         findings.push({
           path: pathname,
           line: 0,
@@ -76,6 +378,16 @@ export function auditBostanIdentityFiles(files, exceptions = []) {
       continue;
     }
     const bytes = Buffer.isBuffer(file.contents) ? file.contents : Buffer.from(file.contents);
+    if (isKnownBinaryExtension(pathname)) {
+      binaryFileCount += 1;
+      const binaryResult = inspectBinaryBuffer(pathname, bytes);
+      if (binaryResult.supported && binaryResult.text) {
+        for (const finding of contentFindings(pathname, binaryResult.text, exceptionIndex, "binary-content")) {
+          findings.push(finding);
+        }
+      }
+      continue;
+    }
     if (bytes.length > MAX_TEXT_FILE_BYTES) {
       oversizedFileCount += 1;
       continue;
@@ -86,7 +398,7 @@ export function auditBostanIdentityFiles(files, exceptions = []) {
     }
 
     textFileCount += 1;
-    for (const finding of contentFindings(pathname, bytes.toString("utf8"), exceptions)) findings.push(finding);
+    for (const finding of contentFindings(pathname, bytes.toString("utf8"), exceptionIndex)) findings.push(finding);
   }
 
   const unresolved = findings.filter((finding) => finding.exceptionId === null);
@@ -107,6 +419,7 @@ export function readBostanIdentityExceptions(root) {
   if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.exceptions)) {
     throw new Error("Bostan identity exceptions file has an unsupported schema.");
   }
+  validateBostanIdentityExceptions(parsed.exceptions);
   return parsed.exceptions;
 }
 
@@ -122,6 +435,7 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
   const extras = [...new Set(extraPaths.map((entry) => path.resolve(checkoutRoot, entry)))]
     .filter((entry) => !trackedAbsolutePaths.has(entry));
   const exceptions = readBostanIdentityExceptions(checkoutRoot);
+  const exceptionIndex = compileExceptionIndex(exceptions);
   const report = {
     trackedFileCount: tracked.length,
     textFileCount: 0,
@@ -148,7 +462,14 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
     for (const found of identityTokens(normalized)) {
       const token = found[0];
       const pattern = patternForToken(token);
-      const exception = exceptions.find((entry) => exceptionMatches(entry, normalized, token));
+      const contextToken = extractContextToken(normalized, found.index, token.length);
+      const exception = findMatchingException(exceptionIndex, normalized, {
+        token,
+        source: "path",
+        contextToken,
+        lineText: normalized,
+        isComment: false,
+      });
       addFinding({ path: normalized, line: 0, source: "path", pattern: pattern.id, token, exceptionId: exception?.id ?? null, category: exception?.category ?? null });
     }
   };
@@ -170,7 +491,33 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
     const code = error && typeof error === "object" ? error.code : null;
     return ["EACCES", "EISDIR", "ENOENT", "EPERM"].includes(code) ? code : "UNREADABLE";
   };
+  const emitContentFindings = (pathname, text, asarBudget, source = "content", startLine = 1) => {
+    for (const finding of contentFindings(pathname, text, exceptionIndex, source, startLine)) {
+      if (asarBudget && finding.token.length > 256) {
+        recordCoverageGap(pathname, "ASAR_TOKEN_LENGTH_LIMIT");
+        break;
+      }
+      if (asarBudget?.remaining === 0) {
+        recordCoverageGap(pathname, "ASAR_FINDING_LIMIT");
+        break;
+      }
+      if (asarBudget) asarBudget.remaining -= 1;
+      addFinding(finding);
+    }
+  };
   const scanContents = (pathname, contents, asarBudget) => {
+    if (isKnownBinaryExtension(pathname)) {
+      const binaryResult = inspectBinaryBuffer(pathname, contents);
+      report.binaryFileCount += 1;
+      if (!binaryResult.supported) {
+        recordCoverageGap(pathname, binaryResult.gapCode);
+        return;
+      }
+      if (binaryResult.text) {
+        emitContentFindings(pathname, binaryResult.text, asarBudget, "binary-content");
+      }
+      return;
+    }
     let text;
     if (!contents.includes(0)) {
       try {
@@ -185,18 +532,7 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
       return;
     }
     report.textFileCount += 1;
-    for (const finding of contentFindings(pathname, text, exceptions)) {
-      if (asarBudget && finding.token.length > 256) {
-        recordCoverageGap(pathname, "ASAR_TOKEN_LENGTH_LIMIT");
-        break;
-      }
-      if (asarBudget?.remaining === 0) {
-        recordCoverageGap(pathname, "ASAR_FINDING_LIMIT");
-        break;
-      }
-      if (asarBudget) asarBudget.remaining -= 1;
-      addFinding(finding);
-    }
+    emitContentFindings(pathname, text, asarBudget, "content");
   };
   const scanFile = (absolutePath, pathname, explicitlyRequested) => {
     addPathFindings(pathname);
@@ -221,6 +557,34 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
           onGap: (name, code) => recordCoverageGap(memberPath(name), code),
         });
         return;
+      }
+      if (isKnownBinaryExtension(pathname)) {
+        let nextLine = 1;
+        const binaryOutcome = inspectBinaryFile(
+          absolutePath,
+          pathname,
+          stat,
+          { explicitlyRequested },
+          (textChunk) => {
+            emitContentFindings(pathname, textChunk, undefined, "binary-content", nextLine);
+            for (let index = 0; index < textChunk.length; index += 1) {
+              if (textChunk.charCodeAt(index) === 10) nextLine += 1;
+            }
+            nextLine += 1;
+          },
+        );
+        if (binaryOutcome.handled) {
+          if (binaryOutcome.gapCode === "OVERSIZED_SKIPPED") {
+            report.oversizedFileCount += 1;
+            recordCoverageGap(pathname, "OVERSIZED_SKIPPED");
+          } else {
+            report.binaryFileCount += 1;
+            if (binaryOutcome.gapCode) {
+              recordCoverageGap(pathname, binaryOutcome.gapCode);
+            }
+          }
+          return;
+        }
       }
       if (stat.size > MAX_TEXT_FILE_BYTES) {
         report.oversizedFileCount += 1;

@@ -105,7 +105,8 @@
     "test:lifecycle-baseline:typecheck": "tsc -p tests/lifecycle-baseline/tsconfig.json",
     "bostan": "node cli/src/bostan-preview.mjs",
     "test:bostan-onboarding-browser": "node scripts/bostan-onboarding-browser-check.mjs",
-    "test:bostan-onboarding-defer-browser": "node scripts/bostan-onboarding-defer-browser-check.mjs"
+    "test:bostan-onboarding-defer-browser": "node scripts/bostan-onboarding-defer-browser-check.mjs",
+    "check:bostan-identity": "node scripts/bostan-identity-audit.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",

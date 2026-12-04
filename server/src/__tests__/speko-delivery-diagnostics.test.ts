@@ -3,7 +3,7 @@ import { parseSpekoDeliveryDiagnostics } from "../services/voice/speko-delivery-
 const acceptedAt = "2026-10-09T13:39:14.340Z";
 const deliveries = [{messageId: "msg_test", acceptedAt}];
 function fixture() {
-  const prompt = "Paperclip pushes approved task answers. private prompt credential";
+  const prompt = "Bostan pushes approved task answers. private prompt credential";
   return {
     call: {id: "call_test", status: "ended", ended_at: "2026-10-09T13:39:36.000Z",
       recording_url: "https://private.example/recording", phone: "+12015551234", metadata: {token: "private-token"},
@@ -43,5 +43,14 @@ describe("Speko delivery diagnostics", () => {
     expect(result).toMatchObject({callStatus: null, transcriptComplete: false, runtime: {model: null},
       messages: [{providerMessageEventCount: 0, agentTurnsAfterAcceptance: 0, playback: "unknown"}]});
     expect(JSON.stringify(result)).not.toContain("private");
+  });
+  it("recognizes both Bostan and legacy Paperclip automatic push instructions", () => {
+    const legacy = parseSpekoDeliveryDiagnostics(
+      { id: "call_test", pipeline_config: { kind: "s2s", systemPrompt: "Paperclip pushes approved task answers." } },
+      { events: [] },
+      "call_test",
+      deliveries,
+    );
+    expect(legacy.configuration.automaticPushInstruction).toBe(true);
   });
 });

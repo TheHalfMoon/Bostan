@@ -28,6 +28,7 @@ jobs:
       - run: node scripts/bostan-workflow-quarantine-gate.mjs
       - run: node --test scripts/bostan-workflow-quarantine-gate.test.mjs
       - run: node scripts/bostan-private-preflight.mjs
+      - run: node scripts/bostan-identity-audit.mjs
       - run: >-
           node --test scripts/bostan-private-workflow-admission.test.mjs
           scripts/bostan-private-preflight.test.mjs

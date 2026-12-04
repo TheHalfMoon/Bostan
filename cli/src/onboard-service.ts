@@ -10,6 +10,7 @@ import { readRuntimeInfo, type PaperclipRuntimeInfo } from "./runtime-info.js";
 import {
   readInstallManifest,
   resolveInstallStorePaths,
+  resolveManagedCliEntrypoint,
   writeManagedShim,
 } from "./install-store.js";
 import {
@@ -40,7 +41,9 @@ type OnboardServiceDashboardDependencies = {
   warn: (message: string) => void;
 };
 
-function envDisablesBrowser(value = process.env.PAPERCLIP_NO_BROWSER): boolean {
+function envDisablesBrowser(
+  value = process.env.BOSTAN_NO_BROWSER ?? process.env.PAPERCLIP_NO_BROWSER,
+): boolean {
   const normalized = value?.trim().toLowerCase();
   return normalized === "1" || normalized === "true" || normalized === "yes";
 }
@@ -146,7 +149,7 @@ export async function ensureServiceShim(options: { installIfMissing?: boolean } 
   }
   try {
     const manifest = readInstallManifest();
-    if (!manifest || !fs.existsSync(path.join(currentPath, "node_modules", "paperclipai", "dist", "index.js"))) {
+    if (!manifest || !fs.existsSync(resolveManagedCliEntrypoint(currentPath))) {
       return {
         ok: false,
         installedNow: false,

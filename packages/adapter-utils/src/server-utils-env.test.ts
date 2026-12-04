@@ -1,3 +1,4 @@
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,8 +33,18 @@ describe("resolveBostanInstanceRootForAdapter", () => {
     const input = { env: { PAPERCLIP_HOME: home } };
     expect(resolveBostanInstanceRootForAdapter(input)).toBe(path.join(home, "instances", "default"));
     expect(resolveBostanInstanceRootForAdapter(input)).toBe(resolveBostanInstanceRoot(input));
-    expect(resolveBostanInstanceRootForAdapter({ env: {} }))
-      .toBe(path.join(os.homedir(), ".paperclip", "instances", "default"));
+    const fakeHome = mkdtempSync(path.join(os.tmpdir(), "bostan-adapter-home-"));
+    const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(fakeHome);
+    try {
+      expect(resolveBostanInstanceRootForAdapter({ env: {} }))
+        .toBe(path.join(fakeHome, ".bostan", "instances", "default"));
+      mkdirSync(path.join(fakeHome, ".paperclip"), { recursive: true });
+      expect(resolveBostanInstanceRootForAdapter({ env: {} }))
+        .toBe(path.join(fakeHome, ".paperclip", "instances", "default"));
+    } finally {
+      homedirSpy.mockRestore();
+      rmSync(fakeHome, { recursive: true, force: true });
+    }
   });
 
   it("honors explicit overrides, and expands the legacy home prefix when the override is blank", () => {

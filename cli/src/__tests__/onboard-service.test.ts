@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -31,7 +32,15 @@ vi.mock("../services/service-manager.js", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.mocked(readInstallManifest).mockReset();
+  vi.mocked(writeManagedShim).mockReset();
+  vi.mocked(installCommand).mockReset();
+  vi.mocked(runCommandWithDiagnostics).mockReset();
+  vi.mocked(smokePayload).mockReset();
+  vi.mocked(isExecutableFile).mockReset();
+  vi.stubEnv("HOME", os.homedir());
+  vi.stubEnv("BOSTAN_HOME", path.join(os.tmpdir(), "bostan-onboard-service-home"));
+  vi.stubEnv("PAPERCLIP_HOME", undefined);
   vi.stubEnv("PAPERCLIP_SHIM_PATH", undefined);
   vi.stubEnv("BOSTAN_SHIM_PATH", undefined);
 });
@@ -93,8 +102,8 @@ it("does not fetch a legacy Git manifest's repository when its payload is missin
   }
 });
 
-it("restores a missing shim without reinstalling the managed payload", async () => {
-  vi.mocked(readInstallManifest).mockReturnValueOnce({
+it("restores a missing shim without reinstalling the managed payload (canonical and legacy entrypoints)", async () => {
+  vi.mocked(readInstallManifest).mockReturnValue({
     schemaVersion: 1,
     source: "npm",
     version: "2026.824.1",
@@ -105,8 +114,8 @@ it("restores a missing shim without reinstalling the managed payload", async () 
   });
   vi.mocked(isExecutableFile).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
-  const entrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "paperclipai", "dist", "index.js");
-  const existsSync = vi.spyOn(fs, "existsSync").mockImplementation((filePath) => filePath === entrypoint);
+  const canonicalEntrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "bostan", "dist", "index.js");
+  const existsSync = vi.spyOn(fs, "existsSync").mockImplementation((filePath) => filePath === canonicalEntrypoint);
   try {
     await expect(ensureServiceShim()).resolves.toEqual({ ok: true, installedNow: true });
     expect(smokePayload).toHaveBeenCalledExactlyOnceWith(
@@ -116,6 +125,11 @@ it("restores a missing shim without reinstalling the managed payload", async () 
     expect(vi.mocked(smokePayload).mock.invocationCallOrder[0])
       .toBeLessThan(vi.mocked(writeManagedShim).mock.invocationCallOrder[0]);
     expect(installCommand).not.toHaveBeenCalled();
+
+    vi.mocked(isExecutableFile).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const legacyEntrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "paperclipai", "dist", "index.js");
+    existsSync.mockImplementation((filePath) => filePath === legacyEntrypoint);
+    await expect(ensureServiceShim()).resolves.toEqual({ ok: true, installedNow: true });
   } finally {
     existsSync.mockRestore();
   }
@@ -134,7 +148,7 @@ it("does not restore a shim when the managed payload smoke check fails", async (
   vi.mocked(isExecutableFile).mockResolvedValue(false);
   vi.mocked(smokePayload).mockRejectedValueOnce(new Error("payload dependency is missing"));
 
-  const entrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "paperclipai", "dist", "index.js");
+  const entrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "bostan", "dist", "index.js");
   const existsSync = vi.spyOn(fs, "existsSync").mockImplementation((filePath) => filePath === entrypoint);
   try {
     await expect(ensureServiceShim()).resolves.toEqual({
