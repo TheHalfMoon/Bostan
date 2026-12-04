@@ -76,10 +76,17 @@ async function readSkillHeadings(paths) {
 async function readLegacyTools() {
   const path = "packages/mcp-server/src/tools.ts";
   const contents = await readFile(resolve(repositoryRoot, path), "utf8");
-  return [...contents.matchAll(/makeTool\(\s*\n?\s*"(paperclip[A-Za-z0-9]+)"/g)].map((match) => ({
-    name: match[1],
-    sourceAnchor: sourceAnchor(path, contents.slice(0, match.index).split("\n").length, match[1]),
-  }));
+  const hasLegacyWrapper = contents.includes("withLegacyPaperclipAliases");
+  return [...contents.matchAll(/makeTool\(\s*\n?\s*"((?:bostan|paperclip)[A-Za-z0-9]+)"/g)].map((match) => {
+    const rawName = match[1];
+    const name = hasLegacyWrapper && rawName.startsWith("bostan")
+      ? `paperclip${rawName.slice("bostan".length)}`
+      : rawName;
+    return {
+      name,
+      sourceAnchor: sourceAnchor(path, contents.slice(0, match.index).split("\n").length, name),
+    };
+  });
 }
 
 function parseCase(entry, group, contract) {
@@ -209,7 +216,7 @@ export async function main() {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])) {
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;

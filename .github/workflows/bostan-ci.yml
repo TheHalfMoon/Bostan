@@ -28,11 +28,13 @@ jobs:
       - run: node scripts/bostan-workflow-quarantine-gate.mjs
       - run: node --test scripts/bostan-workflow-quarantine-gate.test.mjs
       - run: node scripts/bostan-private-preflight.mjs
+      - run: node scripts/bostan-identity-audit.mjs
       - run: >-
           node --test scripts/bostan-private-workflow-admission.test.mjs
           scripts/bostan-private-preflight.test.mjs
           scripts/bostan-private-docs-entry-gate.test.mjs
           scripts/bostan-private-ui-brand-gate.test.mjs
+          scripts/bostan-identity-audit.test.mjs
 
   # Full-history secret scan with a pinned, checksum-verified gitleaks.
   # Reviewed non-secret findings live in .gitleaksignore; any new finding fails.

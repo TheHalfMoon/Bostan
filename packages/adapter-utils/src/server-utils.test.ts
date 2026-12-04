@@ -75,6 +75,16 @@ describe("runtime connection tool delivery", () => {
 
   it("delivers the complete environment contract and canonical guidance", () => {
     expect(buildRuntimeToolsEnv(access)).toEqual({
+      BOSTAN_RUNTIME_TOOLS_MCP_URL: access.mcpEndpoint,
+      BOSTAN_RUNTIME_TOOLS_TOKEN: access.bearerToken,
+      BOSTAN_RUNTIME_TOOLS_EXPIRES_AT: access.expiresAt,
+      BOSTAN_RUNTIME_TOOLS_CONNECTIONS_SEARCH_URL:
+        access.rest.connectionsSearch,
+      BOSTAN_RUNTIME_TOOLS_CONNECTION_REQUEST_URL:
+        access.rest.connectionRequest,
+      BOSTAN_RUNTIME_TOOLS_AVAILABLE:
+        "connections_search,connection_request",
+      BOSTAN_RUNTIME_TOOLS_GUIDANCE: CONNECTION_INTENT_AGENT_GUIDANCE,
       PAPERCLIP_RUNTIME_TOOLS_MCP_URL: access.mcpEndpoint,
       PAPERCLIP_RUNTIME_TOOLS_TOKEN: access.bearerToken,
       PAPERCLIP_RUNTIME_TOOLS_EXPIRES_AT: access.expiresAt,

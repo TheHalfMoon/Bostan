@@ -1,13 +1,14 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertForegroundRunAllowed,
   detectServiceManager,
   LaunchdServiceManager,
   renderLaunchdPlist,
   renderSystemdUnit,
+  resolveServiceShimPath,
   SystemdServiceManager,
   type CommandRunner,
   type ServiceManager,
@@ -17,6 +18,7 @@ const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) => fs.rm(directory, { recursive: true, force: true })));
+  delete process.env.BOSTAN_SERVICE_MANAGED;
   delete process.env.PAPERCLIP_SERVICE_MANAGED;
 });
 
@@ -57,8 +59,8 @@ describe("service definition generation", () => {
   });
 
   it("generates a launchd agent with keepalive and instance logs", () => {
-    const plist = renderLaunchdPlist({ instanceId: "team-a", shimPath: "/Users/alice/.local/bin/paperclipai", homeDir: "/Users/alice/.paperclip", stdoutPath: "/Users/alice/.paperclip/instances/team-a/logs/service.log", stderrPath: "/Users/alice/.paperclip/instances/team-a/logs/service.err.log" });
-    expect(plist).toContain("ing.paperclip.paperclipai.team-a");
+    const plist = renderLaunchdPlist({ instanceId: "team-a", shimPath: "/Users/alice/.local/bin/bostan", homeDir: "/Users/alice/.bostan", stdoutPath: "/Users/alice/.bostan/instances/team-a/logs/service.log", stderrPath: "/Users/alice/.bostan/instances/team-a/logs/service.err.log" });
+    expect(plist).toContain("ai.bostan.app.team-a");
     expect(plist).toContain("<key>RunAtLoad</key><true/>");
     expect(plist).toContain("<key>KeepAlive</key><true/>");
     expect(plist).toContain("service.err.log");
@@ -101,6 +103,35 @@ describe("systemd drift regeneration", () => {
 });
 
 describe("service adapter dispatch", () => {
+  it("prefers the Bostan shim override and discovers legacy shims when present", async () => {
+    const fsp = await import("node:fs/promises");
+    const home = await temporaryDirectory();
+    const legacyShim = path.join(home, "legacy", "paperclipai");
+    const bostanShim = path.join(home, "current", "bostan");
+    const defaultBostanShim = path.join(home, ".local", "bin", "bostan");
+    const defaultLegacyShim = path.join(home, ".local", "bin", "paperclipai");
+    try {
+      vi.stubEnv("BOSTAN_SHIM_PATH", ` ${bostanShim} `);
+      vi.stubEnv("PAPERCLIP_SHIM_PATH", legacyShim);
+      expect(resolveServiceShimPath(home)).toBe(bostanShim);
+
+      vi.stubEnv("BOSTAN_SHIM_PATH", " ");
+      expect(resolveServiceShimPath(home)).toBe(legacyShim);
+
+      vi.stubEnv("PAPERCLIP_SHIM_PATH", undefined);
+      expect(resolveServiceShimPath(home)).toBe(defaultBostanShim);
+
+      await fsp.mkdir(path.dirname(defaultLegacyShim), { recursive: true });
+      await fsp.writeFile(defaultLegacyShim, "#!/bin/sh\n", "utf8");
+      expect(resolveServiceShimPath(home)).toBe(defaultLegacyShim);
+
+      await fsp.writeFile(defaultBostanShim, "#!/bin/sh\n", "utf8");
+      expect(resolveServiceShimPath(home)).toBe(defaultBostanShim);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("selects launchd on macOS", async () => {
     const detection = await detectServiceManager({ platform: "darwin", instanceId: "default" });
     expect(detection.supported).toBe(true);
@@ -117,37 +148,52 @@ describe("service adapter dispatch", () => {
   it("returns a foreground-run skip on unsupported hosts", async () => {
     const runner: CommandRunner = async () => { throw new Error("no bus"); };
     const detection = await detectServiceManager({ platform: "linux", instanceId: "default", runner });
-    expect(detection).toEqual({ supported: false, reason: expect.stringContaining("paperclipai run") });
+    expect(detection).toEqual({ supported: false, reason: expect.stringContaining("bostan run") });
   });
 });
 
 describe("launchd lifecycle", () => {
-  it("starts without changing the saved login preference", async () => {
+  it("starts without changing the saved login preference and discovers legacy launchd plists", async () => {
+    const fsp = await import("node:fs/promises");
     const userHome = await temporaryDirectory();
     const calls: string[] = [];
     const runner: CommandRunner = async (command, args) => {
       calls.push([command, ...args].join(" "));
-      if (args[0] === "print-disabled") return { stdout: `\"ing.paperclip.paperclipai.team-a\" => true`, stderr: "" };
+      if (args[0] === "print-disabled") return { stdout: `"ai.bostan.app.team-a" => true`, stderr: "" };
       return { stdout: "", stderr: "" };
     };
-    const manager = new LaunchdServiceManager("team-a", runner, path.join(userHome, ".paperclip"), path.join(userHome, ".local/bin/paperclipai"), userHome);
+    const manager = new LaunchdServiceManager("team-a", runner, path.join(userHome, ".bostan"), path.join(userHome, ".local/bin/bostan"), userHome);
 
     await manager.start();
 
-    expect(calls).toContain(`launchctl disable gui/${process.getuid?.() ?? 0}/ing.paperclip.paperclipai.team-a`);
-    expect(calls).not.toContain(`launchctl enable gui/${process.getuid?.() ?? 0}/ing.paperclip.paperclipai.team-a`);
+    expect(calls).toContain(`launchctl disable gui/${process.getuid?.() ?? 0}/ai.bostan.app.team-a`);
+    expect(calls).not.toContain(`launchctl enable gui/${process.getuid?.() ?? 0}/ai.bostan.app.team-a`);
+
+    const legacyUserHome = await temporaryDirectory();
+    const legacyPlistDir = path.join(legacyUserHome, "Library", "LaunchAgents");
+    await fsp.mkdir(legacyPlistDir, { recursive: true });
+    await fsp.writeFile(path.join(legacyPlistDir, "ing.paperclip.paperclipai.team-a.plist"), "<plist/>", "utf8");
+    const legacyCalls: string[] = [];
+    const legacyRunner: CommandRunner = async (command, args) => {
+      legacyCalls.push([command, ...args].join(" "));
+      if (args[0] === "print-disabled") return { stdout: `"ing.paperclip.paperclipai.team-a" => true`, stderr: "" };
+      return { stdout: "", stderr: "" };
+    };
+    const legacyManager = new LaunchdServiceManager("team-a", legacyRunner, path.join(legacyUserHome, ".paperclip"), path.join(legacyUserHome, ".local/bin/paperclipai"), legacyUserHome);
+    await legacyManager.start();
+    expect(legacyCalls).toContain(`launchctl disable gui/${process.getuid?.() ?? 0}/ing.paperclip.paperclipai.team-a`);
   });
 
   it("preserves disabled state when the service name contains regex metacharacters", async () => {
     const userHome = await temporaryDirectory();
     const calls: string[] = [];
-    const serviceName = "ing.paperclip.paperclipai.team[qa]+";
+    const serviceName = "ai.bostan.app.team[qa]+";
     const runner: CommandRunner = async (command, args) => {
       calls.push([command, ...args].join(" "));
       if (args[0] === "print-disabled") return { stdout: `"${serviceName}" => true`, stderr: "" };
       return { stdout: "", stderr: "" };
     };
-    const manager = new LaunchdServiceManager("team[qa]+", runner, path.join(userHome, ".paperclip"), path.join(userHome, ".local/bin/paperclipai"), userHome);
+    const manager = new LaunchdServiceManager("team[qa]+", runner, path.join(userHome, ".bostan"), path.join(userHome, ".local/bin/bostan"), userHome);
 
     await manager.start();
 
@@ -162,13 +208,13 @@ describe("launchd lifecycle", () => {
       calls.push([command, ...args].join(" "));
       return { stdout: "", stderr: "" };
     };
-    const manager = new LaunchdServiceManager("team-a", runner, path.join(userHome, ".paperclip"), path.join(userHome, ".local/bin/paperclipai"), userHome);
+    const manager = new LaunchdServiceManager("team-a", runner, path.join(userHome, ".bostan"), path.join(userHome, ".local/bin/bostan"), userHome);
 
     await manager.install({ startNow: false, startOnLogin: false });
     await manager.stop();
 
-    expect(calls).toContain(`launchctl disable gui/${process.getuid?.() ?? 0}/ing.paperclip.paperclipai.team-a`);
-    expect(calls).toContain(`launchctl bootout gui/${process.getuid?.() ?? 0}/ing.paperclip.paperclipai.team-a`);
+    expect(calls).toContain(`launchctl disable gui/${process.getuid?.() ?? 0}/ai.bostan.app.team-a`);
+    expect(calls).toContain(`launchctl bootout gui/${process.getuid?.() ?? 0}/ai.bostan.app.team-a`);
     expect(calls.some((call) => call.includes("launchctl kill"))).toBe(false);
   });
 
@@ -179,16 +225,16 @@ describe("launchd lifecycle", () => {
       calls.push([command, ...args].join(" "));
       return { stdout: "", stderr: "" };
     };
-    const manager = new LaunchdServiceManager("team-a", runner, path.join(userHome, ".paperclip"), path.join(userHome, ".local/bin/paperclipai"), userHome);
+    const manager = new LaunchdServiceManager("team-a", runner, path.join(userHome, ".bostan"), path.join(userHome, ".local/bin/bostan"), userHome);
 
     await manager.uninstall();
 
-    expect(calls).toContain(`launchctl disable gui/${process.getuid?.() ?? 0}/ing.paperclip.paperclipai.team-a`);
+    expect(calls).toContain(`launchctl disable gui/${process.getuid?.() ?? 0}/ai.bostan.app.team-a`);
   });
 });
 
 describe("single-writer guard", () => {
-  const activeManager = { status: async () => ({ active: true, serviceName: "paperclipai.service" }) } as unknown as ServiceManager;
+  const activeManager = { status: async () => ({ active: true, serviceName: "bostan.service" }) } as unknown as ServiceManager;
   const detector = async () => ({ supported: true as const, manager: activeManager });
 
   it("refuses a second foreground writer", async () => {
@@ -199,16 +245,29 @@ describe("single-writer guard", () => {
     await expect(assertForegroundRunAllowed("default", true, detector)).resolves.toBeUndefined();
   });
 
-  it("allows the supervisor-owned process", async () => {
+  it("allows the supervisor-owned process via BOSTAN_SERVICE_MANAGED and legacy PAPERCLIP_SERVICE_MANAGED", async () => {
+    process.env.BOSTAN_SERVICE_MANAGED = "1";
+    await expect(assertForegroundRunAllowed("default", false, detector)).resolves.toBeUndefined();
+    delete process.env.BOSTAN_SERVICE_MANAGED;
     process.env.PAPERCLIP_SERVICE_MANAGED = "1";
     await expect(assertForegroundRunAllowed("default", false, detector)).resolves.toBeUndefined();
   });
 
-  it("refuses to replace a symlinked service definition", async () => {
+  it("refuses to replace a symlinked or hardlinked service definition", async () => {
     const userHome = await temporaryDirectory();
-    const manager = new SystemdServiceManager("default", async () => ({ stdout: "", stderr: "" }), path.join(userHome, ".paperclip"), path.join(userHome, ".local/bin/paperclipai"), userHome);
+    const manager = new SystemdServiceManager("default", async () => ({ stdout: "", stderr: "" }), path.join(userHome, ".bostan"), path.join(userHome, ".local/bin/bostan"), userHome);
     await fs.mkdir(path.dirname(manager.definitionPath), { recursive: true });
-    const target = path.join(userHome, "target.service"); await fs.writeFile(target, "preserve\n"); await fs.symlink(target, manager.definitionPath);
+    const target = path.join(userHome, "target.service");
+    await fs.writeFile(target, "preserve\n");
+    try {
+      await fs.symlink(target, manager.definitionPath);
+    } catch (error) {
+      if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") {
+        await fs.link(target, manager.definitionPath);
+      } else {
+        throw error;
+      }
+    }
     await expect(manager.install({ startNow: false, startOnLogin: false })).rejects.toThrow("unsafe service definition");
     expect(await fs.readFile(target, "utf8")).toBe("preserve\n");
   });

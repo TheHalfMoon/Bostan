@@ -26,21 +26,33 @@ export function applyDataDirOverride(
   if (!rawDataDir) return null;
 
   const resolvedDataDir = path.resolve(expandHomePrefix(rawDataDir));
+  process.env.BOSTAN_HOME = resolvedDataDir;
   process.env.PAPERCLIP_HOME = resolvedDataDir;
 
   if (support.hasConfigOption) {
-    const hasConfigOverride = Boolean(options.config?.trim()) || Boolean(process.env.PAPERCLIP_CONFIG?.trim());
+    const hasConfigOverride =
+      Boolean(options.config?.trim()) ||
+      Boolean(process.env.BOSTAN_CONFIG?.trim()) ||
+      Boolean(process.env.PAPERCLIP_CONFIG?.trim());
     if (!hasConfigOverride) {
       const instanceId = resolveBostanInstanceId(options.instance);
+      const resolvedConfigPath = resolveDefaultConfigPath(instanceId);
+      process.env.BOSTAN_INSTANCE_ID = instanceId;
       process.env.PAPERCLIP_INSTANCE_ID = instanceId;
-      process.env.PAPERCLIP_CONFIG = resolveDefaultConfigPath(instanceId);
+      process.env.BOSTAN_CONFIG = resolvedConfigPath;
+      process.env.PAPERCLIP_CONFIG = resolvedConfigPath;
     }
   }
 
   if (support.hasContextOption) {
-    const hasContextOverride = Boolean(options.context?.trim()) || Boolean(process.env.PAPERCLIP_CONTEXT?.trim());
+    const hasContextOverride =
+      Boolean(options.context?.trim()) ||
+      Boolean(process.env.BOSTAN_CONTEXT?.trim()) ||
+      Boolean(process.env.PAPERCLIP_CONTEXT?.trim());
     if (!hasContextOverride) {
-      process.env.PAPERCLIP_CONTEXT = resolveDefaultContextPath();
+      const resolvedContextPath = resolveDefaultContextPath();
+      process.env.BOSTAN_CONTEXT = resolvedContextPath;
+      process.env.PAPERCLIP_CONTEXT = resolvedContextPath;
     }
   }
 

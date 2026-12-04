@@ -158,10 +158,18 @@ function parseCase(source, sourceAnchor) {
 }
 
 function parseMcpTools(source) {
-  return [...source.matchAll(/makeTool\(\s*"([^"]+)"\s*,\s*"([^"]+)"/g)].map((match) => {
-    const [name, description] = [match[1], match[2]];
+  const hasLegacyWrapper = source.includes("withLegacyPaperclipAliases");
+  return [...source.matchAll(/makeTool\(\s*"([^"]+)"\s*,\s*"([^"]+)"/g)].flatMap((match) => {
+    const [rawName, description] = [match[1], match[2]];
+    let name = rawName;
+    if (hasLegacyWrapper && rawName.startsWith("bostan")) {
+      const legacyName = `paperclip${rawName.slice("bostan".length)}`;
+      if (Object.hasOwn(legacyMcpFoldTargets, legacyName)) {
+        name = legacyName;
+      }
+    }
     const foldedInto = legacyMcpFoldTargets[name];
-    return {
+    return [{
       id: `mcp:${name}`,
       name,
       description,
@@ -170,7 +178,7 @@ function parseMcpTools(source) {
       expectedSemantics: description,
       foldedInto,
       evidenceId: `mcp:${name}`,
-    };
+    }];
   });
 }
 

@@ -61,12 +61,13 @@ export function resolveCommandContext(
 
   const companyId =
     options.companyId?.trim() ||
+    process.env.BOSTAN_COMPANY_ID?.trim() ||
     process.env.PAPERCLIP_COMPANY_ID?.trim() ||
     profile.companyId;
 
   if (opts?.requireCompany && !companyId) {
     throw new Error(
-      "Company ID is required. Pass --company-id, set PAPERCLIP_COMPANY_ID, or set context profile companyId via `paperclipai context set`.",
+      "Company ID is required. Pass --company-id, set BOSTAN_COMPANY_ID (legacy PAPERCLIP_COMPANY_ID is supported), or set context profile companyId via `bostan context set`.",
     );
   }
 

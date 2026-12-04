@@ -112,7 +112,7 @@ describe("connect command", () => {
     expect(loginBoardCli).toHaveBeenCalledWith(expect.objectContaining({
       apiBase: API_BASE,
       requestedAccess: "board",
-      command: "paperclipai connect",
+      command: "bostan connect",
     }));
     expect(fetchMock.mock.calls.map((call) => [call[1]?.method ?? "GET", new URL(String(call[0])).pathname])).toEqual([
       ["GET", "/api/health"],
@@ -193,5 +193,9 @@ describe("connect command", () => {
         },
       },
     });
+    const [result] = vi.mocked(console.log).mock.lastCall ?? [];
+    const { exports } = JSON.parse(result) as { exports: string };
+    expect(exports).toContain(`export BOSTAN_COMPANY_ID='${COMPANY_ID}'`);
+    expect(exports).toContain(`export PAPERCLIP_COMPANY_ID='${COMPANY_ID}'`);
   });
 });

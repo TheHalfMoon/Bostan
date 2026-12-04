@@ -35,7 +35,7 @@ export function createGitHubWebhookEvents(db: Db, options: EventOptions) {
       identity_revoked: "The GitHub author's identity link was revoked.",
       guest_automatic_reviews_disabled: "Automatic runs are off for external contributors.",
       responsible_user_unavailable: "The member responsible for automatic tasks is unavailable.",
-      repository_disabled: "Destination is not enabled in Paperclip",
+      repository_disabled: "Destination is not enabled in Bostan",
       bot_tools_disabled: "This bot's GitHub tools are disabled.",
     };
     await db.transaction(async (tx) => {

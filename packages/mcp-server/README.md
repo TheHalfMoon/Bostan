@@ -7,15 +7,15 @@ not talk to the database directly and it does not reimplement business logic.
 
 ## Authentication
 
-The server reads its configuration from environment variables:
+The server reads its configuration from environment variables (`BOSTAN_*` takes priority over legacy `PAPERCLIP_*` compatibility aliases):
 
-- `PAPERCLIP_API_URL` - Bostan base URL, for example `http://localhost:3100`
-- `PAPERCLIP_API_KEY` - bearer token used for `/api` requests
-- `PAPERCLIP_COMPANY_ID` - optional default company for company-scoped tools
-- `PAPERCLIP_AGENT_ID` - optional default agent for checkout helpers
-- `PAPERCLIP_RUN_ID` - optional run id forwarded on mutating requests
+- `BOSTAN_API_URL` (legacy: `PAPERCLIP_API_URL`) - Bostan base URL, for example `http://localhost:3100`
+- `BOSTAN_API_KEY` (legacy: `PAPERCLIP_API_KEY`) - bearer token used for `/api` requests
+- `BOSTAN_COMPANY_ID` (legacy: `PAPERCLIP_COMPANY_ID`) - optional default company for company-scoped tools
+- `BOSTAN_AGENT_ID` (legacy: `PAPERCLIP_AGENT_ID`) - optional default agent for checkout helpers
+- `BOSTAN_RUN_ID` (legacy: `PAPERCLIP_RUN_ID`) - optional run id forwarded on mutating requests
 
-Inside an active heartbeat, Bostan still injects the compatible `PAPERCLIP_RUNTIME_TOOLS_*` variables. They enable the run-scoped `connections_search` and `connection_request` tools and expire with the run.
+Inside an active heartbeat, Bostan injects `BOSTAN_RUNTIME_TOOLS_*` alongside the compatible `PAPERCLIP_RUNTIME_TOOLS_*` variables. They enable the run-scoped `connections_search` and `connection_request` tools and expire with the run.
 
 ## Usage
 
@@ -29,6 +29,8 @@ node packages/mcp-server/dist/stdio.js
 
 ## Tool Surface
 
+Canonical Bostan tools are registered under `bostan*` names (with `paperclip*` compatibility aliases delegating to the same handlers):
+
 Run-scoped connection tools:
 
 - `connections_search`
@@ -36,52 +38,54 @@ Run-scoped connection tools:
 
 Read tools:
 
-- `paperclipMe`
-- `paperclipInboxLite`
-- `paperclipListAgents`
-- `paperclipGetAgent`
-- `paperclipListIssues`
-- `paperclipGetIssue`
-- `paperclipGetHeartbeatContext`
-- `paperclipListComments`
-- `paperclipGetComment`
-- `paperclipListIssueApprovals`
-- `paperclipListDocuments`
-- `paperclipGetDocument`
-- `paperclipListDocumentRevisions`
-- `paperclipListProjects`
-- `paperclipGetProject`
-- `paperclipGetIssueWorkspaceRuntime`
-- `paperclipWaitForIssueWorkspaceService`
-- `paperclipListGoals`
-- `paperclipGetGoal`
-- `paperclipListApprovals`
-- `paperclipGetApproval`
-- `paperclipGetApprovalIssues`
-- `paperclipListApprovalComments`
+- `bostanMe`
+- `bostanInboxLite`
+- `bostanListAgents`
+- `bostanListSkills`
+- `bostanGetAgent`
+- `bostanListIssues`
+- `bostanGetIssue`
+- `bostanGetHeartbeatContext`
+- `bostanListComments`
+- `bostanGetComment`
+- `bostanListIssueApprovals`
+- `bostanListDocuments`
+- `bostanGetDocument`
+- `bostanListDocumentRevisions`
+- `bostanListProjects`
+- `bostanGetProject`
+- `bostanGetIssueWorkspaceRuntime`
+- `bostanWaitForIssueWorkspaceService`
+- `bostanListGoals`
+- `bostanGetGoal`
+- `bostanListApprovals`
+- `bostanGetApproval`
+- `bostanGetApprovalIssues`
+- `bostanListApprovalComments`
 
 Write tools:
 
-- `paperclipCreateIssue`
-- `paperclipUpdateIssue`
-- `paperclipCheckoutIssue`
-- `paperclipReleaseIssue`
-- `paperclipAddComment`
-- `paperclipSuggestTasks`
-- `paperclipAskUserQuestions`
-- `paperclipRequestConfirmation`
-- `paperclipUpsertIssueDocument`
-- `paperclipRestoreIssueDocumentRevision`
-- `paperclipControlIssueWorkspaceServices`
-- `paperclipCreateApproval`
-- `paperclipLinkIssueApproval`
-- `paperclipUnlinkIssueApproval`
-- `paperclipApprovalDecision`
-- `paperclipAddApprovalComment`
+- `bostanCreateIssue`
+- `bostanUpdateIssue`
+- `bostanCheckoutIssue`
+- `bostanReleaseIssue`
+- `bostanAddComment`
+- `bostanSuggestTasks`
+- `bostanAskUserQuestions`
+- `bostanRequestConfirmation`
+- `bostanRequestCheckboxConfirmation`
+- `bostanUpsertIssueDocument`
+- `bostanRestoreIssueDocumentRevision`
+- `bostanControlIssueWorkspaceServices`
+- `bostanCreateApproval`
+- `bostanLinkIssueApproval`
+- `bostanUnlinkIssueApproval`
+- `bostanApprovalDecision`
+- `bostanAddApprovalComment`
 
 Escape hatch:
 
-- `paperclipApiRequest`
+- `bostanApiRequest`
 
-`paperclipApiRequest` is limited to paths under `/api` and JSON bodies. It is
+`bostanApiRequest` is limited to paths under `/api` and JSON bodies. It is
 meant for endpoints that do not yet have a dedicated MCP tool.

@@ -216,6 +216,8 @@ function buildAgentEnvExports(input: {
   const escaped = (value: string) => value.replace(/'/g, "'\"'\"'");
   return [
     `export PAPERCLIP_API_URL='${escaped(input.apiBase)}'`,
+    `export BOSTAN_COMPANY_ID='${escaped(input.companyId)}'`,
+    // Installed skills and external integrations can still read the old key.
     `export PAPERCLIP_COMPANY_ID='${escaped(input.companyId)}'`,
     `export PAPERCLIP_AGENT_ID='${escaped(input.agentId)}'`,
     `export PAPERCLIP_API_KEY='${escaped(input.apiKey)}'`,

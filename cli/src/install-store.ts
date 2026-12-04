@@ -3,10 +3,14 @@ import path from "node:path";
 import { resolveBostanHomeDir } from "./config/home.js";
 
 export const INSTALL_MANIFEST_VERSION = 1;
-export const MANAGED_SHIM_MARKER = "paperclipai managed install shim v1";
-export const MANAGED_STORE_MARKER = "paperclipai managed install store v1\n";
-export const PATH_BLOCK_START = "# >>> paperclipai managed PATH >>>";
-export const PATH_BLOCK_END = "# <<< paperclipai managed PATH <<<";
+export const MANAGED_SHIM_MARKER = "bostan managed install shim v1";
+export const LEGACY_MANAGED_SHIM_MARKER = "paperclipai managed install shim v1";
+export const MANAGED_STORE_MARKER = "bostan managed install store v1\n";
+export const LEGACY_MANAGED_STORE_MARKER = "paperclipai managed install store v1\n";
+export const PATH_BLOCK_START = "# >>> bostan managed PATH >>>";
+export const PATH_BLOCK_END = "# <<< bostan managed PATH <<<";
+const LEGACY_PATH_BLOCK_START = "# >>> paperclipai managed PATH >>>";
+const LEGACY_PATH_BLOCK_END = "# <<< paperclipai managed PATH <<<";
 
 export type InstallSource = "npm" | "git";
 export type InstallChannel = "latest" | "canary" | "pinned";
@@ -36,6 +40,7 @@ export type InstallStorePaths = {
   lockPath: string;
   currentPath: string;
   shimPath: string;
+  legacyShimPath: string;
 };
 
 function ensurePrivateDirectory(directoryPath: string): void {
@@ -82,8 +87,13 @@ export function resolveInstallStorePaths(options: {
     markerPath: path.join(cliRoot, ".managed-install"),
     lockPath: path.join(cliRoot, ".install.lock"),
     currentPath: path.join(cliRoot, "current"),
-    shimPath: path.join(homeDir, ".local", "bin", "paperclipai"),
+    shimPath: path.join(homeDir, ".local", "bin", "bostan"),
+    legacyShimPath: path.join(homeDir, ".local", "bin", "paperclipai"),
   };
+}
+
+function isAcceptedStoreMarker(value: string): boolean {
+  return value === MANAGED_STORE_MARKER || value === LEGACY_MANAGED_STORE_MARKER;
 }
 
 export function initializeInstallStore(paths = resolveInstallStorePaths()): void {
@@ -95,7 +105,7 @@ export function initializeInstallStore(paths = resolveInstallStorePaths()): void
       throw new Error(`Refusing to use unsafe install-store marker ${paths.markerPath}.`);
     }
     assertOwnedByCurrentUser(markerStat, paths.markerPath);
-    if (fs.readFileSync(paths.markerPath, "utf8") !== MANAGED_STORE_MARKER) {
+    if (!isAcceptedStoreMarker(fs.readFileSync(paths.markerPath, "utf8"))) {
       throw new Error(`Refusing to use unrecognized install store ${paths.cliRoot}.`);
     }
   } catch (error) {
@@ -105,7 +115,7 @@ export function initializeInstallStore(paths = resolveInstallStorePaths()): void
     } catch (writeError) {
       if (
         (writeError as NodeJS.ErrnoException).code !== "EEXIST" ||
-        fs.readFileSync(paths.markerPath, "utf8") !== MANAGED_STORE_MARKER
+        !isAcceptedStoreMarker(fs.readFileSync(paths.markerPath, "utf8"))
       ) {
         throw writeError;
       }
@@ -132,7 +142,7 @@ export function assertManagedInstallStore(paths = resolveInstallStorePaths()): I
     throw new Error(`Refusing to remove unverified install store ${paths.cliRoot}.`);
   }
   assertOwnedByCurrentUser(markerStat, paths.markerPath);
-  if (fs.readFileSync(paths.markerPath, "utf8") !== MANAGED_STORE_MARKER) {
+  if (!isAcceptedStoreMarker(fs.readFileSync(paths.markerPath, "utf8"))) {
     throw new Error(`Refusing to remove unverified install store ${paths.cliRoot}.`);
   }
   const manifest = readInstallManifest(paths);
@@ -160,7 +170,7 @@ export async function withInstallStoreLock<T>(
     }
   };
   const acquire = (): void => {
-    const temporaryPath = `${paths.lockPath}.${token}.tmp`;
+    const temporaryPath = `${paths.lockPath}.${token.replaceAll(":", "-")}.tmp`;
     try {
       fs.writeFileSync(temporaryPath, `${token}\n`, { mode: 0o600, flag: "wx" });
       try {
@@ -380,18 +390,26 @@ function shellQuote(value: string): string {
 
 function isManagedShimContents(contents: string): boolean {
   const lines = contents.split("\n");
-  // Accept the original pinned-runtime shim so upgrades can replace it.
+  // Accept both Bostan and original paperclipai shims so upgrades/uninstalls work seamlessly.
   const withRuntimePath = lines.length === 6;
   const execIndex = withRuntimePath ? 4 : 3;
   return (
     (lines.length === 5 || withRuntimePath) &&
     lines[0] === "#!/bin/sh" &&
-    lines[1] === `# ${MANAGED_SHIM_MARKER}` &&
+    (lines[1] === `# ${MANAGED_SHIM_MARKER}` || lines[1] === `# ${LEGACY_MANAGED_SHIM_MARKER}`) &&
     lines[2] === "set -eu" &&
     (!withRuntimePath || /^export PATH='(?:[^']|'"'"')+':"\$\{PATH:-\/usr\/local\/bin:\/usr\/bin:\/bin\}"$/.test(lines[3])) &&
     /^exec '(?:[^']|'"'"')+' '(?:[^']|'"'"')+' "\$@"$/.test(lines[execIndex]) &&
     lines[execIndex + 1] === ""
   );
+}
+
+export function resolveManagedCliEntrypoint(currentPath: string): string {
+  const bostanEntry = path.join(currentPath, "node_modules", "bostan", "dist", "index.js");
+  if (fs.existsSync(bostanEntry)) return bostanEntry;
+  const legacyEntry = path.join(currentPath, "node_modules", "paperclipai", "dist", "index.js");
+  if (fs.existsSync(legacyEntry)) return legacyEntry;
+  return bostanEntry;
 }
 
 export function writeManagedShim(paths = resolveInstallStorePaths()): void {
@@ -402,23 +420,35 @@ export function writeManagedShim(paths = resolveInstallStorePaths()): void {
   fs.mkdirSync(localDir, { recursive: true, mode: 0o755 });
   fs.mkdirSync(path.dirname(paths.shimPath), { recursive: true, mode: 0o755 });
   assertManagedShimWritable(paths);
-  const entrypoint = path.join(paths.currentPath, "node_modules", "paperclipai", "dist", "index.js");
+  const entrypoint = resolveManagedCliEntrypoint(paths.currentPath);
   // ACP servers and package-manager shims use /usr/bin/env node. Pin their
   // runtime too, even when systemd/launchd supplies a different PATH.
   const contents = `#!/bin/sh\n# ${MANAGED_SHIM_MARKER}\nset -eu\nexport PATH=${shellQuote(path.dirname(process.execPath))}:"\${PATH:-/usr/local/bin:/usr/bin:/bin}"\nexec ${shellQuote(process.execPath)} ${shellQuote(entrypoint)} "\$@"\n`;
   writeFileAtomic(paths.shimPath, contents, 0o755);
 }
 
-export function removeManagedShim(paths = resolveInstallStorePaths()): boolean {
+function removeSingleManagedShim(shimPath: string, requiredTargetSubstring?: string): boolean {
   try {
-    const contents = fs.readFileSync(paths.shimPath, "utf8");
+    const stat = fs.lstatSync(shimPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    assertOwnedByCurrentUser(stat, shimPath);
+    const contents = fs.readFileSync(shimPath, "utf8");
     if (!isManagedShimContents(contents)) return false;
-    fs.rmSync(paths.shimPath, { force: true });
+    if (requiredTargetSubstring && !contents.includes(requiredTargetSubstring)) return false;
+    fs.rmSync(shimPath, { force: true });
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
     throw error;
   }
+}
+
+export function removeManagedShim(paths = resolveInstallStorePaths()): boolean {
+  const primaryRemoved = removeSingleManagedShim(paths.shimPath);
+  if (paths.legacyShimPath && path.resolve(paths.legacyShimPath) !== path.resolve(paths.shimPath)) {
+    removeSingleManagedShim(paths.legacyShimPath, paths.cliRoot);
+  }
+  return primaryRemoved;
 }
 
 export function managedPathBlock(): string {
@@ -441,8 +471,12 @@ export function addManagedPathBlock(rcPath: string): boolean {
   }
   if (existing.includes(PATH_BLOCK_START)) return false;
   fs.mkdirSync(path.dirname(rcPath), { recursive: true });
-  const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
-  writeFileAtomic(rcPath, `${existing}${prefix}${managedPathBlock()}\n`, mode);
+  const cleaned = existing.replace(
+    new RegExp(`(?:^|\\n)${LEGACY_PATH_BLOCK_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n[\\s\\S]*?${LEGACY_PATH_BLOCK_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n?`),
+    "\n",
+  ).replace(/^\n/, "");
+  const prefix = cleaned.length > 0 && !cleaned.endsWith("\n") ? "\n" : "";
+  writeFileAtomic(rcPath, `${cleaned}${prefix}${managedPathBlock()}\n`, mode);
   return true;
 }
 
@@ -461,9 +495,12 @@ export function removeManagedPathBlock(rcPath: string): boolean {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
-  const escapedStart = PATH_BLOCK_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const escapedEnd = PATH_BLOCK_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const next = existing.replace(new RegExp(`(?:^|\\n)${escapedStart}\\n[\\s\\S]*?${escapedEnd}\\n?`), "\n");
+  let next = existing;
+  for (const [start, end] of [[PATH_BLOCK_START, PATH_BLOCK_END], [LEGACY_PATH_BLOCK_START, LEGACY_PATH_BLOCK_END]] as const) {
+    const escapedStart = start.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const escapedEnd = end.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    next = next.replace(new RegExp(`(?:^|\\n)${escapedStart}\\n[\\s\\S]*?${escapedEnd}\\n?`), "\n");
+  }
   if (next === existing) return false;
   writeFileAtomic(rcPath, next.replace(/^\n/, ""), mode);
   return true;

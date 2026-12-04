@@ -19,6 +19,7 @@ describe("resolveCommandContext", () => {
     delete process.env.PAPERCLIP_API_URL;
     delete process.env.PAPERCLIP_API_KEY;
     delete process.env.PAPERCLIP_COMPANY_ID;
+    delete process.env.BOSTAN_COMPANY_ID;
     delete process.env.PAPERCLIP_AUTH_STORE;
     delete process.env.PAPERCLIP_SERVER_PORT;
   });
@@ -97,6 +98,25 @@ describe("resolveCommandContext", () => {
     expect(() =>
       resolveCommandContext({ context: contextPath, apiBase: "http://localhost:3100" }, { requireCompany: true }),
     ).toThrow(/Company ID is required/);
+  });
+
+  it("prefers the Bostan company environment variable and keeps the legacy alias", () => {
+    const contextPath = createTempPath("context.json");
+    writeContext(
+      {
+        version: 2,
+        currentProfile: "default",
+        profiles: { default: {} },
+      },
+      contextPath,
+    );
+
+    process.env.BOSTAN_COMPANY_ID = "bostan-company";
+    process.env.PAPERCLIP_COMPANY_ID = "legacy-company";
+    expect(resolveCommandContext({ context: contextPath }, { requireCompany: true }).companyId).toBe("bostan-company");
+
+    delete process.env.BOSTAN_COMPANY_ID;
+    expect(resolveCommandContext({ context: contextPath }, { requireCompany: true }).companyId).toBe("legacy-company");
   });
 
   it("resolves api base by explicit, env, profile, then config/default precedence", () => {

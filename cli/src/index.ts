@@ -50,6 +50,7 @@ import { cliVersion } from "./version.js";
 import { installCommand } from "./commands/install.js";
 import { uninstallCommand } from "./commands/uninstall.js";
 import { updateCommand } from "./commands/update.js";
+import { migrateCommand } from "./commands/migrate.js";
 import { registerServiceCommands } from "./commands/service.js";
 import { registerConnectionIntentCommands } from "./commands/client/connections.js";
 import {
@@ -62,7 +63,7 @@ import {
 
 const program = new Command();
 const DATA_DIR_OPTION_HELP =
-  "Bostan data directory root (isolates state from ~/.paperclip)";
+  "Bostan data directory root (isolates state from ~/.bostan)";
 
 program.enablePositionalOptions();
 
@@ -102,7 +103,7 @@ program
   .action(updateCommand);
 
 program.hook("preAction", async (_thisCommand, actionCommand) => {
-  if (actionCommand.parent?.name() === "runtime") return; // Public runtime setup never reads instance config or credentials.
+  if (actionCommand.parent?.name() === "runtime" || actionCommand.name() === "migrate") return; // Public setup & legacy migration never mutate live instance env first.
   const options = actionCommand.optsWithGlobals() as DataDirOptionLike & TestDriveOptions;
   let dataDirOptions: DataDirOptionLike = options;
   if (actionCommand.name() === "test-drive") {
@@ -182,7 +183,7 @@ program
   .option("-d, --data-dir <path>", DATA_DIR_OPTION_HELP)
   .option("--dir <path>", "Backup output directory (overrides config)")
   .option("--retention-days <days>", "Retention window used for pruning", (value) => Number(value))
-  .option("--filename-prefix <prefix>", "Backup filename prefix", "paperclip")
+  .option("--filename-prefix <prefix>", "Backup filename prefix", "bostan")
   .option("--json", "Print backup metadata as JSON")
   .action(async (opts) => {
     await dbBackupCommand(opts);
@@ -195,6 +196,20 @@ program
   .option("-c, --config <path>", "Path to config file")
   .option("-d, --data-dir <path>", DATA_DIR_OPTION_HELP)
   .action(addAllowedHostname);
+
+program
+  .command("migrate")
+  .description("Migrate an existing ~/.paperclip installation into ~/.bostan (copy-first, non-destructive)")
+  .option("-i, --instance <id>", "Local instance id (default: default)")
+  .option("--legacy-dir <path>", "Override source ~/.paperclip directory")
+  .option("--target-dir <path>", "Override destination ~/.bostan directory")
+  .option("--dry-run", "Inspect what would be migrated without writing files", false)
+  .option("--force", "Back up conflicting target files and overwrite them", false)
+  .option("--rollback", "Roll back the most recent recorded migration cleanly", false)
+  .option("--json", "Print machine-readable migration output", false)
+  .action(async (opts) => {
+    await migrateCommand(opts);
+  });
 
 const run = program
   .command("run")

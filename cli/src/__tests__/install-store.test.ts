@@ -5,7 +5,9 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   INSTALL_MANIFEST_VERSION,
+  LEGACY_MANAGED_SHIM_MARKER,
   MANAGED_SHIM_MARKER,
+  PATH_BLOCK_START,
   addManagedPathBlock,
   buildNextManifest,
   flipCurrentAtomic,
@@ -118,8 +120,31 @@ describe("managed install store", () => {
     expect(addManagedPathBlock(rcPath)).toBe(false);
     fs.chmodSync(rcPath, 0o640);
     expect(removeManagedPathBlock(rcPath)).toBe(true);
-    expect(fs.readFileSync(rcPath, "utf8")).not.toContain("paperclipai managed PATH");
+    expect(fs.readFileSync(rcPath, "utf8")).not.toContain(PATH_BLOCK_START);
     expect(fs.statSync(rcPath).mode & 0o777).toBe(0o640);
+
+    // Also removes legacy managed PATH blocks cleanly
+    fs.writeFileSync(rcPath, '# >>> paperclipai managed PATH >>>\nexport PATH="$HOME/.local/bin:$PATH"\n# <<< paperclipai managed PATH <<<\n');
+    expect(removeManagedPathBlock(rcPath)).toBe(true);
+    expect(fs.readFileSync(rcPath, "utf8")).toBe("");
+
+    // Accepts legacy paperclipai managed shim pointing to this Bostan store, while refusing external shims/symlinks
+    fs.mkdirSync(path.dirname(paths.legacyShimPath), { recursive: true });
+    fs.writeFileSync(
+      paths.legacyShimPath,
+      `#!/bin/sh\n# ${LEGACY_MANAGED_SHIM_MARKER}\nset -eu\nexec 'node' '${path.join(paths.currentPath, "node_modules", "bostan", "dist", "index.js").replaceAll("'", "'\"'\"'")}' "\$@"\n`,
+    );
+    expect(removeManagedShim(paths)).toBe(true);
+    expect(fs.existsSync(paths.legacyShimPath)).toBe(false);
+
+    const externalPaperclipEntrypoint = path.join(root, ".paperclip", "cli", "current", "node_modules", "paperclipai", "dist", "index.js");
+    fs.writeFileSync(
+      paths.legacyShimPath,
+      `#!/bin/sh\n# ${LEGACY_MANAGED_SHIM_MARKER}\nset -eu\nexec 'node' '${externalPaperclipEntrypoint.replaceAll("'", "'\"'\"'")}' "\$@"\n`,
+    );
+    expect(removeManagedShim(paths)).toBe(true);
+    expect(fs.existsSync(paths.legacyShimPath)).toBe(true);
+    fs.rmSync(paths.legacyShimPath, { force: true });
   });
 
   it("uses the pinned Node for child tools even with an older node first on the service PATH", () => {
@@ -226,5 +251,24 @@ describe("managed install store", () => {
     fs.writeFileSync(paths.shimPath, `# ${MANAGED_SHIM_MARKER}\n`);
     fs.linkSync(paths.shimPath, path.join(root, "linked-shim"));
     expect(() => writeManagedShim(paths)).toThrow("multiply linked shim");
+  });
+
+  it("removes legacy shims targeting this install store while leaving external shims untouched", () => {
+    fs.mkdirSync(path.dirname(paths.legacyShimPath), { recursive: true });
+    const ownedEntrypoint = path.join(paths.currentPath, "node_modules", "bostan", "dist", "index.js");
+    fs.writeFileSync(
+      paths.legacyShimPath,
+      `#!/bin/sh\n# ${LEGACY_MANAGED_SHIM_MARKER}\nset -eu\nexec 'node' '${ownedEntrypoint.replaceAll("'", "'\"'\"'")}' "\$@"\n`,
+    );
+    expect(removeManagedShim(paths)).toBe(true);
+    expect(fs.existsSync(paths.legacyShimPath)).toBe(false);
+
+    const externalEntrypoint = path.join(root, "elsewhere", ".paperclip", "cli", "current", "node_modules", "paperclipai", "dist", "index.js");
+    fs.writeFileSync(
+      paths.legacyShimPath,
+      `#!/bin/sh\n# ${LEGACY_MANAGED_SHIM_MARKER}\nset -eu\nexec 'node' '${externalEntrypoint.replaceAll("'", "'\"'\"'")}' "\$@"\n`,
+    );
+    expect(removeManagedShim(paths)).toBe(true);
+    expect(fs.existsSync(paths.legacyShimPath)).toBe(true);
   });
 });

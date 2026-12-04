@@ -2,9 +2,9 @@ import type { ExecutionContinuationEnvelope } from "@bostan/shared";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, promises as fs, type Dirent } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { CONNECTION_INTENT_AGENT_GUIDANCE } from "@bostan/shared";
+import { resolveBostanInstanceRoot } from "@bostan/shared/home-paths";
 import { sanitizeRemoteExecutionEnv } from "./remote-execution-env.js";
 import {
   buildLocalProcessSandboxSpawnTarget,
@@ -31,6 +31,15 @@ export function buildRuntimeToolsEnv(
 ): Record<string, string> {
   if (!access) return {};
   return {
+    BOSTAN_RUNTIME_TOOLS_MCP_URL: access.mcpEndpoint,
+    BOSTAN_RUNTIME_TOOLS_TOKEN: access.bearerToken,
+    BOSTAN_RUNTIME_TOOLS_EXPIRES_AT: access.expiresAt,
+    BOSTAN_RUNTIME_TOOLS_CONNECTIONS_SEARCH_URL:
+      access.rest.connectionsSearch,
+    BOSTAN_RUNTIME_TOOLS_CONNECTION_REQUEST_URL:
+      access.rest.connectionRequest,
+    BOSTAN_RUNTIME_TOOLS_AVAILABLE: access.tools.join(","),
+    BOSTAN_RUNTIME_TOOLS_GUIDANCE: access.guidance,
     PAPERCLIP_RUNTIME_TOOLS_MCP_URL: access.mcpEndpoint,
     PAPERCLIP_RUNTIME_TOOLS_TOKEN: access.bearerToken,
     PAPERCLIP_RUNTIME_TOOLS_EXPIRES_AT: access.expiresAt,
@@ -149,8 +158,6 @@ export const runningProcesses = new Map<string, RunningProcess>();
 export const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 export const MAX_EXCERPT_BYTES = 32 * 1024;
 const TERMINAL_RESULT_SCAN_OVERLAP_CHARS = 64 * 1024;
-const DEFAULT_PAPERCLIP_INSTANCE_ID = "default";
-const PATH_SEGMENT_RE = /^[a-zA-Z0-9_-]+$/;
 const SENSITIVE_ENV_KEY =
   /(key|token|secret|password|passwd|authorization|cookie)/i;
 const REDACTED_LOG_VALUE = "***REDACTED***";
@@ -180,34 +187,18 @@ const MATERIALIZED_SKILL_SENTINEL = ".paperclip-materialized-skill.json";
 const MATERIALIZED_SKILL_LOCK_OWNER = "owner.json";
 const MATERIALIZED_SKILL_LOCK_STALE_MS = 30_000;
 
-function expandHomePrefix(value: string): string {
-  if (value === "~") return os.homedir();
-  if (value.startsWith("~/")) return path.resolve(os.homedir(), value.slice(2));
-  return value;
-}
-
-export function resolvePaperclipInstanceRootForAdapter(
+export function resolveBostanInstanceRootForAdapter(
   input: {
     homeDir?: string;
     instanceId?: string;
     env?: NodeJS.ProcessEnv;
   } = {},
 ): string {
-  const env = input.env ?? process.env;
-  const homeRaw = input.homeDir?.trim() || env.PAPERCLIP_HOME?.trim();
-  const homeDir = path.resolve(
-    homeRaw
-      ? expandHomePrefix(homeRaw)
-      : path.resolve(os.homedir(), ".paperclip"),
-  );
-  const instanceId =
-    input.instanceId?.trim() ||
-    env.PAPERCLIP_INSTANCE_ID?.trim() ||
-    DEFAULT_PAPERCLIP_INSTANCE_ID;
-  if (!PATH_SEGMENT_RE.test(instanceId))
-    throw new Error(`Invalid PAPERCLIP_INSTANCE_ID '${instanceId}'.`);
-  return path.resolve(homeDir, "instances", instanceId);
+  return resolveBostanInstanceRoot(input);
 }
+
+/** Compatibility export for existing adapter integrations. */
+export { resolveBostanInstanceRootForAdapter as resolvePaperclipInstanceRootForAdapter };
 
 export const DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE = [
   "You are agent {{agent.id}} ({{agent.name}}).",

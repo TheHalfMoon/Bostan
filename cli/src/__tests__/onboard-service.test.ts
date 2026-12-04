@@ -1,11 +1,11 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ensureServiceShim,
   handleOnboardService,
   handoffToOnboardedService,
-  isInstallableReleaseVersion,
   resolveOnboardServiceDashboardUrl,
   shouldOfferForegroundStart,
 } from "../onboard-service.js";
@@ -14,6 +14,7 @@ import { readInstallManifest, resolveInstallStorePaths, writeManagedShim } from 
 import { installCommand, runCommandWithDiagnostics, smokePayload } from "../commands/install.js";
 import { isExecutableFile, resolveServiceShimPath } from "../services/service-manager.js";
 
+// The old fallback treated a calendar version as permission to use npm.
 vi.mock("../version.js", () => ({ packageVersion: "2026.924.0" }));
 vi.mock("../install-store.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../install-store.js")>(),
@@ -31,8 +32,20 @@ vi.mock("../services/service-manager.js", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.mocked(readInstallManifest).mockReset();
+  vi.mocked(writeManagedShim).mockReset();
+  vi.mocked(installCommand).mockReset();
+  vi.mocked(runCommandWithDiagnostics).mockReset();
+  vi.mocked(smokePayload).mockReset();
+  vi.mocked(isExecutableFile).mockReset();
+  vi.stubEnv("HOME", os.homedir());
+  vi.stubEnv("BOSTAN_HOME", path.join(os.tmpdir(), "bostan-onboard-service-home"));
+  vi.stubEnv("PAPERCLIP_HOME", undefined);
+  vi.stubEnv("PAPERCLIP_SHIM_PATH", undefined);
+  vi.stubEnv("BOSTAN_SHIM_PATH", undefined);
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 it("does not install a missing shim when installation is disabled", async () => {
   vi.mocked(isExecutableFile).mockResolvedValue(false);
@@ -45,8 +58,52 @@ it("does not install a missing shim when installation is disabled", async () => 
   expect(installCommand).not.toHaveBeenCalled();
 });
 
-it("restores a missing shim without reinstalling the managed payload", async () => {
+it("does not fetch an npm install for a missing shim on a clean system", async () => {
+  vi.mocked(isExecutableFile).mockResolvedValue(false);
+  vi.mocked(readInstallManifest).mockReturnValueOnce(null);
+
+  const result = await ensureServiceShim();
+  expect(installCommand).not.toHaveBeenCalled();
+  expect(result).toMatchObject({
+    ok: false,
+    installedNow: false,
+    reason: expect.stringContaining("no executable shim or cached managed payload"),
+  });
+  expect(writeManagedShim).not.toHaveBeenCalled();
+});
+
+it("does not fetch a legacy Git manifest's repository when its payload is missing", async () => {
+  vi.mocked(isExecutableFile).mockResolvedValue(false);
   vi.mocked(readInstallManifest).mockReturnValueOnce({
+    schemaVersion: 1,
+    source: "git",
+    repo: "example/legacy",
+    ref: "main",
+    sha: "a".repeat(40),
+    version: "2026.824.1",
+    channel: "pinned",
+    payloadPath: "/managed/payload",
+    installedAt: "2026-08-24T00:00:00.000Z",
+    previous: [],
+  });
+  const existsSync = vi.spyOn(fs, "existsSync").mockReturnValue(false);
+  try {
+    const result = await ensureServiceShim();
+    expect(installCommand).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      ok: false,
+      installedNow: false,
+      reason: expect.stringContaining("no executable shim or cached managed payload"),
+    });
+    expect(smokePayload).not.toHaveBeenCalled();
+    expect(writeManagedShim).not.toHaveBeenCalled();
+  } finally {
+    existsSync.mockRestore();
+  }
+});
+
+it("restores a missing shim without reinstalling the managed payload (canonical and legacy entrypoints)", async () => {
+  vi.mocked(readInstallManifest).mockReturnValue({
     schemaVersion: 1,
     source: "npm",
     version: "2026.824.1",
@@ -57,8 +114,8 @@ it("restores a missing shim without reinstalling the managed payload", async () 
   });
   vi.mocked(isExecutableFile).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
-  const entrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "paperclipai", "dist", "index.js");
-  const existsSync = vi.spyOn(fs, "existsSync").mockImplementation((filePath) => filePath === entrypoint);
+  const canonicalEntrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "bostan", "dist", "index.js");
+  const existsSync = vi.spyOn(fs, "existsSync").mockImplementation((filePath) => filePath === canonicalEntrypoint);
   try {
     await expect(ensureServiceShim()).resolves.toEqual({ ok: true, installedNow: true });
     expect(smokePayload).toHaveBeenCalledExactlyOnceWith(
@@ -68,6 +125,11 @@ it("restores a missing shim without reinstalling the managed payload", async () 
     expect(vi.mocked(smokePayload).mock.invocationCallOrder[0])
       .toBeLessThan(vi.mocked(writeManagedShim).mock.invocationCallOrder[0]);
     expect(installCommand).not.toHaveBeenCalled();
+
+    vi.mocked(isExecutableFile).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const legacyEntrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "paperclipai", "dist", "index.js");
+    existsSync.mockImplementation((filePath) => filePath === legacyEntrypoint);
+    await expect(ensureServiceShim()).resolves.toEqual({ ok: true, installedNow: true });
   } finally {
     existsSync.mockRestore();
   }
@@ -86,7 +148,7 @@ it("does not restore a shim when the managed payload smoke check fails", async (
   vi.mocked(isExecutableFile).mockResolvedValue(false);
   vi.mocked(smokePayload).mockRejectedValueOnce(new Error("payload dependency is missing"));
 
-  const entrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "paperclipai", "dist", "index.js");
+  const entrypoint = path.join(resolveInstallStorePaths().currentPath, "node_modules", "bostan", "dist", "index.js");
   const existsSync = vi.spyOn(fs, "existsSync").mockImplementation((filePath) => filePath === entrypoint);
   try {
     await expect(ensureServiceShim()).resolves.toEqual({
@@ -223,7 +285,7 @@ describe("onboard service policy", () => {
 
     expect(installed).toBe(true);
     expect(ensureServiceShim).toHaveBeenCalledOnce();
-    expect(success).toHaveBeenCalledWith(expect.stringContaining("managed paperclipai payload"));
+    expect(success).toHaveBeenCalledWith(expect.stringContaining("command shim for the service"));
     expect(detection.manager.install).toHaveBeenCalledWith({ startNow: true, startOnLogin: true });
   });
 
@@ -244,19 +306,11 @@ describe("onboard service policy", () => {
     expect(installed).toBe(false);
     expect(detection.manager.install).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("npm exploded"));
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("paperclipai install"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Install Bostan from a supported distribution"));
   });
 
 });
 
-describe("isInstallableReleaseVersion", () => {
-  it("accepts calendar releases and rejects placeholders", () => {
-    expect(isInstallableReleaseVersion("2026.824.1")).toBe(true);
-    expect(isInstallableReleaseVersion("2026.818.0-beta.1")).toBe(true);
-    expect(isInstallableReleaseVersion("0.3.1")).toBe(false);
-    expect(isInstallableReleaseVersion("not-a-version")).toBe(false);
-  });
-});
 
 describe("onboarded service dashboard handoff", () => {
   it("resolves a reachable local dashboard URL", () => {
@@ -337,7 +391,7 @@ describe("onboarded service dashboard handoff", () => {
     });
 
     expect(openDashboard).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("paperclipai service logs"));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("bostan service logs"));
   });
 });
 

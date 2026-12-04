@@ -198,8 +198,8 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
             authorizationMode: "safe_notice",
             threadId: event.event.threadId,
             userId: event.event.user.userId,
-            text: "This action is no longer available. Open the linked Paperclip task or ask an operator to link this account.",
-            fallbackText: "This Paperclip action is no longer available.",
+            text: "This action is no longer available. Open the linked Bostan task or ask an operator to link this account.",
+            fallbackText: "This Bostan action is no longer available.",
             settleDelivery: false,
           } as const)
         : null;
@@ -241,7 +241,7 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
             },
             state: "filtered",
             attempts: 1,
-            redactedError: "External action denied by Paperclip authorization",
+            redactedError: "External action denied by Bostan authorization",
             processedAt,
             updatedAt: processedAt,
           })
@@ -339,8 +339,8 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
             authorizationMode: "safe_notice",
             threadId: event.event.threadId,
             userId: event.event.user.userId,
-            text: "Paperclip could not open this form. Try the action again or open the linked Paperclip task.",
-            fallbackText: "Paperclip could not open this form.",
+            text: "Bostan could not open this form. Try the action again or open the linked Bostan task.",
+            fallbackText: "Bostan could not open this form.",
             settleDelivery: false,
           } as const)
         : null;
@@ -525,7 +525,7 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
           },
           state: "filtered",
           attempts: 1,
-          redactedError: "External chat modal submission denied by Paperclip",
+          redactedError: "External chat modal submission denied by Bostan",
           processedAt,
           updatedAt: processedAt,
         })

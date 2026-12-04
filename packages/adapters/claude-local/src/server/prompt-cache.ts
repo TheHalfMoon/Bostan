@@ -5,7 +5,7 @@ import { createHash, type Hash } from "node:crypto";
 import type { AdapterExecutionContext } from "@bostan/adapter-utils";
 import {
   ensurePaperclipSkillSymlink,
-  resolvePaperclipInstanceRootForAdapter,
+  resolveBostanInstanceRootForAdapter,
   type PaperclipSkillEntry,
 } from "@bostan/adapter-utils/server-utils";
 
@@ -26,7 +26,7 @@ function resolveManagedClaudePromptCacheRoot(
   env: NodeJS.ProcessEnv,
   companyId: string,
 ): string {
-  const instanceRoot = resolvePaperclipInstanceRootForAdapter({
+  const instanceRoot = resolveBostanInstanceRootForAdapter({
     homeDir: nonEmpty(env.PAPERCLIP_HOME) ?? undefined,
     instanceId: nonEmpty(env.PAPERCLIP_INSTANCE_ID) ?? undefined,
     env,

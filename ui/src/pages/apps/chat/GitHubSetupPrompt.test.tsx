@@ -76,6 +76,12 @@ describe("GitHub setup prompt", () => {
     expect(prompt).toContain(githubSetupPrompt);
   });
 
+  it("uses the active review check name and calls out its compatibility status", () => {
+    expect(githubSetupPrompt).toContain("**Paperclip Review** compatibility check");
+    expect(githubSetupPrompt).toContain("current **Paperclip Review** compatibility check");
+    expect(githubSetupPrompt).not.toContain("stable Bostan Review check");
+  });
+
   it.each(["", "not a URL", "javascript:alert(1)"])("asks for the URL when preview configuration is unavailable: %s", (url) => {
     expect(buildGitHubSetupPrompt(url)).toMatch(/^Bostan instance URL is unavailable\./);
   });

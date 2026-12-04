@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  LEGACY_MANAGED_SHIM_MARKER,
   MANAGED_SHIM_MARKER,
   readInstallManifest,
   resolveInstallStorePaths,
@@ -23,6 +24,7 @@ function hasManagedArtifacts(paths: InstallStorePaths): boolean {
     paths.markerPath,
     paths.currentPath,
     paths.shimPath,
+    paths.legacyShimPath,
   ].some((entry) => fs.existsSync(entry));
   if (persistentArtifacts) return true;
   try {
@@ -66,7 +68,7 @@ export function managedInstallChecks(
         name: "Managed install manifest",
         status: "fail",
         message: error instanceof Error ? error.message : String(error),
-        repairHint: "Re-run `paperclipai install` to rebuild the managed install metadata",
+        repairHint: "Restore the Bostan managed-install metadata from a trusted backup or reinstall from a supported distribution",
       },
     ];
   }
@@ -77,7 +79,7 @@ export function managedInstallChecks(
         name: "Managed install manifest",
         status: "fail",
         message: `Managed install artifacts exist but ${paths.manifestPath} is missing`,
-        repairHint: "Re-run `paperclipai install`",
+        repairHint: "Restore Bostan from a trusted backup or reinstall from a supported distribution",
       },
     ];
   }
@@ -108,24 +110,30 @@ export function managedInstallChecks(
           message: !payloadExists
             ? `Manifest payload is missing or outside the install store: ${manifest.payloadPath}`
             : `Current link does not point to ${manifest.payloadPath}`,
-          repairHint: "Re-run `paperclipai install` or roll back to a retained payload",
+          repairHint: "Restore the Bostan payload from a trusted backup or roll back to a retained payload",
         },
   );
 
   let shimValid = false;
-  try {
-    shimValid = fs.readFileSync(paths.shimPath, "utf8").includes(MANAGED_SHIM_MARKER);
-  } catch {
-    shimValid = false;
+  let activeShimPath = paths.shimPath;
+  for (const candidateShim of [paths.shimPath, paths.legacyShimPath]) {
+    try {
+      const contents = fs.readFileSync(candidateShim, "utf8");
+      if (contents.includes(MANAGED_SHIM_MARKER) || contents.includes(LEGACY_MANAGED_SHIM_MARKER)) {
+        shimValid = true;
+        activeShimPath = candidateShim;
+        break;
+      }
+    } catch {}
   }
   results.push(
     shimValid
-      ? { name: "Managed install shim", status: "pass", message: paths.shimPath }
+      ? { name: "Managed install shim", status: "pass", message: activeShimPath }
       : {
           name: "Managed install shim",
           status: "fail",
           message: `Missing or unrecognized shim at ${paths.shimPath}`,
-          repairHint: "Re-run `paperclipai install`",
+          repairHint: "Restore the Bostan command shim from a trusted backup or reinstall from a supported distribution",
         },
   );
 
@@ -160,7 +168,7 @@ export function managedInstallChecks(
           name: "Managed install retention",
           status: "warn",
           message: `${orphaned.length} orphaned payload${orphaned.length === 1 ? "" : "s"} found`,
-          repairHint: "A successful `paperclipai update` prunes unretained payloads",
+          repairHint: "A supported Bostan update prunes unretained managed payloads",
         },
   );
 

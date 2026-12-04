@@ -116,6 +116,6 @@ export function registerRuntimeCommands(program: Command): void {
     .action(async (provider: string) => {
       if (provider === "pi") await setupPiRuntime();
       else if (provider === "cursor") await setupCursorRuntime();
-      else throw new Error("Supported runtime setup: paperclipai runtime setup pi or cursor");
+      else throw new Error("Supported runtime setup: bostan runtime setup pi or cursor");
     });
 }

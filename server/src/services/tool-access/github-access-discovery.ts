@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { unprocessable } from "../../errors.js";
+import { BOSTAN_USER_AGENT } from "../bostan-user-agents.js";
 
 function gitHubRepositoryOwnerType(repository: Record<string, unknown>) {
   const type = recordValue(repository.owner) ? repository.owner.type : undefined;
@@ -24,7 +25,7 @@ export async function loadGitHubTokenRepositories(
         headers: {
           ...headers,
           accept: "application/vnd.github+json",
-          "user-agent": "Paperclip",
+          "user-agent": BOSTAN_USER_AGENT,
           "x-github-api-version": "2022-11-28",
         },
         signal: AbortSignal.timeout(15_000),
@@ -97,7 +98,7 @@ export async function loadGitHubGrantMetadata(
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${accessToken}`,
-        "user-agent": "Paperclip",
+        "user-agent": BOSTAN_USER_AGENT,
         "x-github-api-version": "2022-11-28",
       },
       signal: AbortSignal.timeout(15_000),

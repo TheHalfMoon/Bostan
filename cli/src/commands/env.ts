@@ -37,7 +37,7 @@ function defaultStorageBaseDir(): string {
 }
 
 export async function envCommand(opts: { config?: string }): Promise<void> {
-  p.intro(pc.bgCyan(pc.black(" paperclip env ")));
+  p.intro(pc.bgCyan(pc.black(" bostan env ")));
 
   const configPath = resolveConfigPath(opts.config);
   let config: BostanConfig | null = null;
@@ -109,6 +109,13 @@ export async function envCommand(opts: { config?: string }): Promise<void> {
   p.outro("Done");
 }
 
+function readBostanOrLegacyEnv(suffix: string): string | undefined {
+  const primary = process.env[`BOSTAN_${suffix}`];
+  if (primary && primary.trim().length > 0) return primary.trim();
+  const legacy = process.env[`PAPERCLIP_${suffix}`];
+  return legacy && legacy.trim().length > 0 ? legacy.trim() : undefined;
+}
+
 function collectDeploymentEnvRows(config: BostanConfig | null, configPath: string): EnvVarRow[] {
   const agentJwtEnvFile = resolveAgentJwtEnvFile(configPath);
   const jwtEnv = readAgentJwtSecretFromEnv(configPath);
@@ -118,21 +125,17 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
   const dbUrl = process.env.DATABASE_URL ?? config?.database?.connectionString ?? "";
   const databaseMode = config?.database?.mode ?? "embedded-postgres";
   const dbUrlSource: EnvSource = process.env.DATABASE_URL ? "env" : config?.database?.connectionString ? "config" : "missing";
-  const publicUrl =
-    process.env.PAPERCLIP_PUBLIC_URL ??
-    process.env.PAPERCLIP_AUTH_PUBLIC_BASE_URL ??
+  const publicUrlEnv =
+    readBostanOrLegacyEnv("PUBLIC_URL") ??
+    readBostanOrLegacyEnv("AUTH_PUBLIC_BASE_URL") ??
     process.env.BETTER_AUTH_URL ??
-    process.env.BETTER_AUTH_BASE_URL ??
-    config?.auth?.publicBaseUrl ??
-    "";
-  const publicUrlSource: EnvSource =
-    process.env.PAPERCLIP_PUBLIC_URL
-      ? "env"
-      : process.env.PAPERCLIP_AUTH_PUBLIC_BASE_URL || process.env.BETTER_AUTH_URL || process.env.BETTER_AUTH_BASE_URL
-        ? "env"
-        : config?.auth?.publicBaseUrl
-          ? "config"
-          : "missing";
+    process.env.BETTER_AUTH_BASE_URL;
+  const publicUrl = publicUrlEnv ?? config?.auth?.publicBaseUrl ?? "";
+  const publicUrlSource: EnvSource = publicUrlEnv
+    ? "env"
+    : config?.auth?.publicBaseUrl
+      ? "config"
+      : "missing";
   let trustedOriginsDefault = "";
   if (publicUrl) {
     try {
@@ -144,48 +147,34 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
 
   const heartbeatInterval = process.env.HEARTBEAT_SCHEDULER_INTERVAL_MS ?? DEFAULT_HEARTBEAT_SCHEDULER_INTERVAL_MS;
   const heartbeatEnabled = process.env.HEARTBEAT_SCHEDULER_ENABLED ?? "true";
-  const secretsProvider =
-    process.env.PAPERCLIP_SECRETS_PROVIDER ??
-    config?.secrets?.provider ??
-    DEFAULT_SECRETS_PROVIDER;
-  const secretsStrictMode =
-    process.env.PAPERCLIP_SECRETS_STRICT_MODE ??
-    String(config?.secrets?.strictMode ?? false);
+  const secretsProviderEnv = readBostanOrLegacyEnv("SECRETS_PROVIDER");
+  const secretsProvider = secretsProviderEnv ?? config?.secrets?.provider ?? DEFAULT_SECRETS_PROVIDER;
+  const secretsStrictModeEnv = readBostanOrLegacyEnv("SECRETS_STRICT_MODE");
+  const secretsStrictMode = secretsStrictModeEnv ?? String(config?.secrets?.strictMode ?? false);
+  const secretsKeyFileEnv = readBostanOrLegacyEnv("SECRETS_MASTER_KEY_FILE");
   const secretsKeyFilePath =
-    process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE ??
-    config?.secrets?.localEncrypted?.keyFilePath ??
-    defaultSecretsKeyFilePath();
-  const storageProvider =
-    process.env.PAPERCLIP_STORAGE_PROVIDER ??
-    config?.storage?.provider ??
-    DEFAULT_STORAGE_PROVIDER;
-  const storageLocalDir =
-    process.env.PAPERCLIP_STORAGE_LOCAL_DIR ??
-    config?.storage?.localDisk?.baseDir ??
-    defaultStorageBaseDir();
-  const storageS3Bucket =
-    process.env.PAPERCLIP_STORAGE_S3_BUCKET ??
-    config?.storage?.s3?.bucket ??
-    "paperclip";
-  const storageS3Region =
-    process.env.PAPERCLIP_STORAGE_S3_REGION ??
-    config?.storage?.s3?.region ??
-    "us-east-1";
-  const storageS3Endpoint =
-    process.env.PAPERCLIP_STORAGE_S3_ENDPOINT ??
-    config?.storage?.s3?.endpoint ??
-    "";
-  const storageS3Prefix =
-    process.env.PAPERCLIP_STORAGE_S3_PREFIX ??
-    config?.storage?.s3?.prefix ??
-    "";
-  const storageS3ForcePathStyle =
-    process.env.PAPERCLIP_STORAGE_S3_FORCE_PATH_STYLE ??
-    String(config?.storage?.s3?.forcePathStyle ?? false);
+    secretsKeyFileEnv ?? config?.secrets?.localEncrypted?.keyFilePath ?? defaultSecretsKeyFilePath();
+  const storageProviderEnv = readBostanOrLegacyEnv("STORAGE_PROVIDER");
+  const storageProvider = storageProviderEnv ?? config?.storage?.provider ?? DEFAULT_STORAGE_PROVIDER;
+  const storageLocalDirEnv = readBostanOrLegacyEnv("STORAGE_LOCAL_DIR");
+  const storageLocalDir = storageLocalDirEnv ?? config?.storage?.localDisk?.baseDir ?? defaultStorageBaseDir();
+  const storageS3BucketEnv = readBostanOrLegacyEnv("STORAGE_S3_BUCKET");
+  const storageS3Bucket = storageS3BucketEnv ?? config?.storage?.s3?.bucket ?? "bostan";
+  const storageS3RegionEnv = readBostanOrLegacyEnv("STORAGE_S3_REGION");
+  const storageS3Region = storageS3RegionEnv ?? config?.storage?.s3?.region ?? "us-east-1";
+  const storageS3EndpointEnv = readBostanOrLegacyEnv("STORAGE_S3_ENDPOINT");
+  const storageS3Endpoint = storageS3EndpointEnv ?? config?.storage?.s3?.endpoint ?? "";
+  const storageS3PrefixEnv = readBostanOrLegacyEnv("STORAGE_S3_PREFIX");
+  const storageS3Prefix = storageS3PrefixEnv ?? config?.storage?.s3?.prefix ?? "";
+  const storageS3ForcePathStyleEnv = readBostanOrLegacyEnv("STORAGE_S3_FORCE_PATH_STYLE");
+  const storageS3ForcePathStyle = storageS3ForcePathStyleEnv ?? String(config?.storage?.s3?.forcePathStyle ?? false);
+  const jwtTtlEnv = readBostanOrLegacyEnv("AGENT_JWT_TTL_SECONDS");
+  const jwtIssuerEnv = readBostanOrLegacyEnv("AGENT_JWT_ISSUER");
+  const jwtAudienceEnv = readBostanOrLegacyEnv("AGENT_JWT_AUDIENCE");
 
   const rows: EnvVarRow[] = [
     {
-      key: "PAPERCLIP_AGENT_JWT_SECRET",
+      key: "BOSTAN_AGENT_JWT_SECRET",
       value: jwtEnv ?? jwtFile ?? "",
       source: jwtSource,
       required: true,
@@ -216,7 +205,7 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "HTTP listen port",
     },
     {
-      key: "PAPERCLIP_PUBLIC_URL",
+      key: "BOSTAN_PUBLIC_URL",
       value: publicUrl,
       source: publicUrlSource,
       required: false,
@@ -231,26 +220,26 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
           ? "default"
           : "missing",
       required: false,
-      note: "Comma-separated auth origin allowlist (auto-derived from PAPERCLIP_PUBLIC_URL when possible)",
+      note: "Comma-separated auth origin allowlist (auto-derived from BOSTAN_PUBLIC_URL when possible)",
     },
     {
-      key: "PAPERCLIP_AGENT_JWT_TTL_SECONDS",
-      value: process.env.PAPERCLIP_AGENT_JWT_TTL_SECONDS ?? DEFAULT_AGENT_JWT_TTL_SECONDS,
-      source: process.env.PAPERCLIP_AGENT_JWT_TTL_SECONDS ? "env" : "default",
+      key: "BOSTAN_AGENT_JWT_TTL_SECONDS",
+      value: jwtTtlEnv ?? DEFAULT_AGENT_JWT_TTL_SECONDS,
+      source: jwtTtlEnv ? "env" : "default",
       required: false,
       note: "JWT lifetime in seconds",
     },
     {
-      key: "PAPERCLIP_AGENT_JWT_ISSUER",
-      value: process.env.PAPERCLIP_AGENT_JWT_ISSUER ?? DEFAULT_AGENT_JWT_ISSUER,
-      source: process.env.PAPERCLIP_AGENT_JWT_ISSUER ? "env" : "default",
+      key: "BOSTAN_AGENT_JWT_ISSUER",
+      value: jwtIssuerEnv ?? DEFAULT_AGENT_JWT_ISSUER,
+      source: jwtIssuerEnv ? "env" : "default",
       required: false,
       note: "JWT issuer",
     },
     {
-      key: "PAPERCLIP_AGENT_JWT_AUDIENCE",
-      value: process.env.PAPERCLIP_AGENT_JWT_AUDIENCE ?? DEFAULT_AGENT_JWT_AUDIENCE,
-      source: process.env.PAPERCLIP_AGENT_JWT_AUDIENCE ? "env" : "default",
+      key: "BOSTAN_AGENT_JWT_AUDIENCE",
+      value: jwtAudienceEnv ?? DEFAULT_AGENT_JWT_AUDIENCE,
+      source: jwtAudienceEnv ? "env" : "default",
       required: false,
       note: "JWT audience",
     },
@@ -269,9 +258,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "Set to `false` to disable timer scheduling",
     },
     {
-      key: "PAPERCLIP_SECRETS_PROVIDER",
+      key: "BOSTAN_SECRETS_PROVIDER",
       value: secretsProvider,
-      source: process.env.PAPERCLIP_SECRETS_PROVIDER
+      source: secretsProviderEnv
         ? "env"
         : config?.secrets?.provider
           ? "config"
@@ -280,9 +269,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "Default provider for new secrets",
     },
     {
-      key: "PAPERCLIP_SECRETS_STRICT_MODE",
+      key: "BOSTAN_SECRETS_STRICT_MODE",
       value: secretsStrictMode,
-      source: process.env.PAPERCLIP_SECRETS_STRICT_MODE
+      source: secretsStrictModeEnv
         ? "env"
         : config?.secrets?.strictMode !== undefined
           ? "config"
@@ -291,9 +280,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "Require secret refs for sensitive env keys",
     },
     {
-      key: "PAPERCLIP_SECRETS_MASTER_KEY_FILE",
+      key: "BOSTAN_SECRETS_MASTER_KEY_FILE",
       value: secretsKeyFilePath,
-      source: process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE
+      source: secretsKeyFileEnv
         ? "env"
         : config?.secrets?.localEncrypted?.keyFilePath
           ? "config"
@@ -302,9 +291,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "Path to local encrypted secrets key file",
     },
     {
-      key: "PAPERCLIP_STORAGE_PROVIDER",
+      key: "BOSTAN_STORAGE_PROVIDER",
       value: storageProvider,
-      source: process.env.PAPERCLIP_STORAGE_PROVIDER
+      source: storageProviderEnv
         ? "env"
         : config?.storage?.provider
           ? "config"
@@ -313,9 +302,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "Storage provider (local_disk or s3)",
     },
     {
-      key: "PAPERCLIP_STORAGE_LOCAL_DIR",
+      key: "BOSTAN_STORAGE_LOCAL_DIR",
       value: storageLocalDir,
-      source: process.env.PAPERCLIP_STORAGE_LOCAL_DIR
+      source: storageLocalDirEnv
         ? "env"
         : config?.storage?.localDisk?.baseDir
           ? "config"
@@ -324,9 +313,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "Local storage base directory for local_disk provider",
     },
     {
-      key: "PAPERCLIP_STORAGE_S3_BUCKET",
+      key: "BOSTAN_STORAGE_S3_BUCKET",
       value: storageS3Bucket,
-      source: process.env.PAPERCLIP_STORAGE_S3_BUCKET
+      source: storageS3BucketEnv
         ? "env"
         : config?.storage?.s3?.bucket
           ? "config"
@@ -335,9 +324,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "S3 bucket name for s3 provider",
     },
     {
-      key: "PAPERCLIP_STORAGE_S3_REGION",
+      key: "BOSTAN_STORAGE_S3_REGION",
       value: storageS3Region,
-      source: process.env.PAPERCLIP_STORAGE_S3_REGION
+      source: storageS3RegionEnv
         ? "env"
         : config?.storage?.s3?.region
           ? "config"
@@ -346,9 +335,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "S3 region for s3 provider",
     },
     {
-      key: "PAPERCLIP_STORAGE_S3_ENDPOINT",
+      key: "BOSTAN_STORAGE_S3_ENDPOINT",
       value: storageS3Endpoint,
-      source: process.env.PAPERCLIP_STORAGE_S3_ENDPOINT
+      source: storageS3EndpointEnv
         ? "env"
         : config?.storage?.s3?.endpoint
           ? "config"
@@ -357,9 +346,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "Optional custom endpoint for S3-compatible providers",
     },
     {
-      key: "PAPERCLIP_STORAGE_S3_PREFIX",
+      key: "BOSTAN_STORAGE_S3_PREFIX",
       value: storageS3Prefix,
-      source: process.env.PAPERCLIP_STORAGE_S3_PREFIX
+      source: storageS3PrefixEnv
         ? "env"
         : config?.storage?.s3?.prefix
           ? "config"
@@ -368,9 +357,9 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
       note: "Optional object key prefix",
     },
     {
-      key: "PAPERCLIP_STORAGE_S3_FORCE_PATH_STYLE",
+      key: "BOSTAN_STORAGE_S3_FORCE_PATH_STYLE",
       value: storageS3ForcePathStyle,
-      source: process.env.PAPERCLIP_STORAGE_S3_FORCE_PATH_STYLE
+      source: storageS3ForcePathStyleEnv
         ? "env"
         : config?.storage?.s3?.forcePathStyle !== undefined
           ? "config"
@@ -380,12 +369,13 @@ function collectDeploymentEnvRows(config: BostanConfig | null, configPath: strin
     },
   ];
 
+  const configEnv = readBostanOrLegacyEnv("CONFIG");
   const defaultConfigPath = resolveConfigPath();
-  if (process.env.PAPERCLIP_CONFIG || configPath !== defaultConfigPath) {
+  if (configEnv || configPath !== defaultConfigPath) {
     rows.push({
-      key: "PAPERCLIP_CONFIG",
-      value: process.env.PAPERCLIP_CONFIG ?? configPath,
-      source: process.env.PAPERCLIP_CONFIG ? "env" : "default",
+      key: "BOSTAN_CONFIG",
+      value: configEnv ?? configPath,
+      source: configEnv ? "env" : "default",
       required: false,
       note: "Optional path override for config file",
     });

@@ -5,9 +5,11 @@ import { config as loadDotenv, parse as parseEnvFileContents } from "dotenv";
 import { updateEnvFileContents, writeEnvFileAtomicallyIfChanged } from "@bostan/shared/env-file";
 import { resolveConfigPath } from "./store.js";
 
-const JWT_SECRET_ENV_KEY = "PAPERCLIP_AGENT_JWT_SECRET";
-const TOOL_ACTION_SIGNING_SECRET_ENV_KEY = "PAPERCLIP_TOOL_ACTION_SIGNING_SECRET";
-const PAPERCLIP_OWNED_ENV_KEY_PATTERN = /^PAPERCLIP_[A-Z0-9_]+$/;
+const JWT_SECRET_ENV_KEY = "BOSTAN_AGENT_JWT_SECRET";
+const LEGACY_JWT_SECRET_ENV_KEY = "PAPERCLIP_AGENT_JWT_SECRET";
+const TOOL_ACTION_SIGNING_SECRET_ENV_KEY = "BOSTAN_TOOL_ACTION_SIGNING_SECRET";
+const LEGACY_TOOL_ACTION_SIGNING_SECRET_ENV_KEY = "PAPERCLIP_TOOL_ACTION_SIGNING_SECRET";
+const BOSTAN_OWNED_ENV_KEY_PATTERN = /^(?:BOSTAN|PAPERCLIP)_[A-Z0-9_]+$/;
 function resolveEnvFilePath(configPath?: string) {
   return path.resolve(path.dirname(resolveConfigPath(configPath)), ".env");
 }
@@ -15,6 +17,11 @@ const loadedEnvFiles = new Set<string>();
 
 function isNonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+function preferredSecret(primary: unknown, legacy: unknown): string | null {
+  if (isNonEmpty(primary)) return primary.trim();
+  return isNonEmpty(legacy) ? legacy.trim() : null;
 }
 
 function parseEnvFile(contents: string) {
@@ -36,7 +43,7 @@ function emptyEnvFileContents() {
 function paperclipOwnedEntries(entries: Record<string, string>): Record<string, string> {
   return Object.fromEntries(
     Object.entries(entries).filter(
-      ([key, value]) => PAPERCLIP_OWNED_ENV_KEY_PATTERN.test(key) && value.trim().length > 0,
+      ([key, value]) => BOSTAN_OWNED_ENV_KEY_PATTERN.test(key) && value.trim().length > 0,
     ),
   );
 }
@@ -54,17 +61,23 @@ export function loadPaperclipEnvFile(configPath?: string): void {
 }
 
 export function loadAgentJwtEnvFile(filePath = resolveEnvFilePath()): void {
-  if (loadedEnvFiles.has(filePath)) return;
-
-  if (!fs.existsSync(filePath)) return;
-  loadedEnvFiles.add(filePath);
-  loadDotenv({ path: filePath, override: false, quiet: true });
+  if (!loadedEnvFiles.has(filePath) && fs.existsSync(filePath)) {
+    loadedEnvFiles.add(filePath);
+    loadDotenv({ path: filePath, override: false, quiet: true });
+  }
+  // The server still consumes the legacy names. Keep its in-process view
+  // aligned with the Bostan-first value without rewriting an existing file.
+  if (isNonEmpty(process.env[JWT_SECRET_ENV_KEY])) {
+    process.env[LEGACY_JWT_SECRET_ENV_KEY] = process.env[JWT_SECRET_ENV_KEY]!.trim();
+  }
+  if (isNonEmpty(process.env[TOOL_ACTION_SIGNING_SECRET_ENV_KEY])) {
+    process.env[LEGACY_TOOL_ACTION_SIGNING_SECRET_ENV_KEY] = process.env[TOOL_ACTION_SIGNING_SECRET_ENV_KEY]!.trim();
+  }
 }
 
 export function readAgentJwtSecretFromEnv(configPath?: string): string | null {
   loadAgentJwtEnvFile(resolveEnvFilePath(configPath));
-  const raw = process.env[JWT_SECRET_ENV_KEY];
-  return isNonEmpty(raw) ? raw!.trim() : null;
+  return preferredSecret(process.env[JWT_SECRET_ENV_KEY], process.env[LEGACY_JWT_SECRET_ENV_KEY]);
 }
 
 export function readAgentJwtSecretFromEnvFile(filePath = resolveEnvFilePath()): string | null {
@@ -72,8 +85,7 @@ export function readAgentJwtSecretFromEnvFile(filePath = resolveEnvFilePath()): 
 
   const raw = fs.readFileSync(filePath, "utf-8");
   const values = parseEnvFile(raw);
-  const value = values[JWT_SECRET_ENV_KEY];
-  return isNonEmpty(value) ? value!.trim() : null;
+  return preferredSecret(values[JWT_SECRET_ENV_KEY], values[LEGACY_JWT_SECRET_ENV_KEY]);
 }
 
 export function ensureAgentJwtSecret(configPath?: string): { secret: string; created: boolean } {
@@ -96,25 +108,27 @@ export function ensureAgentJwtSecret(configPath?: string): { secret: string; cre
 
 export function ensureToolActionSigningSecret(configPath?: string): { secret: string; created: boolean } {
   loadAgentJwtEnvFile(resolveEnvFilePath(configPath));
-  const existingEnv = process.env[TOOL_ACTION_SIGNING_SECRET_ENV_KEY];
-  if (isNonEmpty(existingEnv)) {
-    return { secret: existingEnv.trim(), created: false };
-  }
+  const existingEnv = preferredSecret(process.env[TOOL_ACTION_SIGNING_SECRET_ENV_KEY], process.env[LEGACY_TOOL_ACTION_SIGNING_SECRET_ENV_KEY]);
+  if (existingEnv) return { secret: existingEnv, created: false };
 
   const envFilePath = resolveEnvFilePath(configPath);
-  const existingFile = readPaperclipEnvEntries(envFilePath)[TOOL_ACTION_SIGNING_SECRET_ENV_KEY];
-  const secret = isNonEmpty(existingFile) ? existingFile.trim() : randomBytes(32).toString("hex");
-  const created = !isNonEmpty(existingFile);
+  const entries = readPaperclipEnvEntries(envFilePath);
+  const existingFile = preferredSecret(entries[TOOL_ACTION_SIGNING_SECRET_ENV_KEY], entries[LEGACY_TOOL_ACTION_SIGNING_SECRET_ENV_KEY]);
+  const secret = existingFile ?? randomBytes(32).toString("hex");
+  const created = existingFile === null;
 
   if (created) {
-    mergePaperclipEnvEntries({ [TOOL_ACTION_SIGNING_SECRET_ENV_KEY]: secret }, envFilePath);
+    mergePaperclipEnvEntries({
+      [TOOL_ACTION_SIGNING_SECRET_ENV_KEY]: secret,
+      [LEGACY_TOOL_ACTION_SIGNING_SECRET_ENV_KEY]: secret,
+    }, envFilePath);
   }
 
   return { secret, created };
 }
 
 export function writeAgentJwtEnv(secret: string, filePath = resolveEnvFilePath()): void {
-  mergePaperclipEnvEntries({ [JWT_SECRET_ENV_KEY]: secret }, filePath);
+  mergePaperclipEnvEntries({ [JWT_SECRET_ENV_KEY]: secret, [LEGACY_JWT_SECRET_ENV_KEY]: secret }, filePath);
 }
 
 export function readPaperclipEnvEntries(filePath = resolveEnvFilePath()): Record<string, string> {

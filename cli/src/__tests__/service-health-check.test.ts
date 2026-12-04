@@ -201,7 +201,8 @@ describe("service runtime shim awareness", () => {
     const runtime = results.find((r) => r.name === "Service runtime");
     expect(runtime?.status).toBe("fail");
     expect(runtime?.message).toContain("no executable exists at");
-    expect(runtime?.repairHint).toContain("paperclipai install");
+    expect(runtime?.repairHint).toContain("Restore the Bostan payload and shim from a supported distribution");
+    expect(runtime?.repairHint).toContain("bostan service start");
   });
 
   it("diagnoses against the executable recorded in the definition, not the current env", async () => {
@@ -217,8 +218,8 @@ describe("service runtime shim awareness", () => {
     expect(shimPresent).toHaveBeenCalledWith("/custom/bin/paperclipai");
     expect(runtime?.message).toContain("/custom/bin/paperclipai");
     expect(runtime?.repairHint).toContain("/custom/bin/paperclipai");
-    expect(runtime?.repairHint).toContain("unset PAPERCLIP_SHIM_PATH");
-    expect(runtime?.repairHint).toContain("`paperclipai install` followed by `paperclipai service install`");
+    expect(runtime?.repairHint).toContain("set BOSTAN_SHIM_PATH");
+    expect(runtime?.repairHint).toContain("`bostan service install`");
   });
 
   it("attributes a healthy foreign responder instead of reporting Healthy", async () => {
