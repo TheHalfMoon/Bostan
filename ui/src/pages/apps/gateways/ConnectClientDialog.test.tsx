@@ -78,7 +78,9 @@ function storedToken(): ToolMcpGatewayToken {
     clientLabel: "research-client",
     ownerNote: "",
     allowedActions: ["tools/list", "tools/call"],
-    expiresAt: "2026-12-01T00:00:00.000Z",
+    // Keep the fixture active regardless of the current date; expired session
+    // tokens are intentionally unavailable for copying in the dialog.
+    expiresAt: "2035-12-01T00:00:00.000Z",
     expiryOverrideReason: null,
     expiryOverrideByUserId: null,
     expiryOverrideByAgentId: null,
