@@ -259,7 +259,7 @@ export function safeHeartbeatQaEventDiagnostic(events) {
     ["provider.event", "providerEvents"], ["provider.rpc_result", "providerRpcResults"],
   ]);
   if (!Array.isArray(events)) return { available: false, ...counts, nativeFailure };
-  for (const event of events.slice(0, 200)) {
+  for (const event of events.slice(0, 2_000)) {
     const key = fields.get(event?.eventType);
     if (key) counts[key]++;
     const detail = event?.payload?.failureDetail;

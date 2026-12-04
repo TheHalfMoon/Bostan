@@ -6,21 +6,26 @@ import { accessSync, constants, readFileSync, realpathSync, statSync } from "nod
 import { createRequire } from "node:module";
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
   rm,
+  rmdir,
+  symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
-import { constants as osConstants } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { Agent as HttpAgent, createServer as createHttpServer, request as requestHttp, type IncomingMessage } from "node:http";
 import { Agent as HttpsAgent, request as requestHttps } from "node:https";
 import { getCACertificates } from "node:tls";
 import { pipeline } from "node:stream/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { parseOpenCodeReasoningMode, type OpenCodeReasoningMode } from "./reasoning-mode.js";
 import { annotateOmittedProviderText, parseOpenCodeSseFrames } from "./sse-frames.js";
@@ -85,7 +90,11 @@ import {
   type OpenCodeMcpBridge,
 } from "./mcp-bridge.js";
 import { nativeMcpLaunchBinding } from "../native-mcp.js";
-import { materializeNativeRuntimeSkills } from "../runtime-context-materializer.js";
+import {
+  materializeNativeRuntimeSkills,
+  releaseMaterializedNativeRuntimeSkills,
+} from "../runtime-context-materializer.js";
+import { validateInstalledRuntimeRoot } from "../../live/runner-binary.js";
 
 export const OPENCODE_SERVER_DRIVER_KIND = "opencode_server" as const;
 export const QUALIFIED_OPENCODE_VERSION = "1.18.34" as const;
@@ -94,7 +103,7 @@ export const QUALIFIED_OPENCODE_MODEL =
 
 /** Resolve a declared, pinned native dependency without PATH or install fallback. */
 export function resolvePinnedOpenCodeCommand(
-  issuer: string | URL = import.meta.url,
+  issuer?: string | URL,
   target: { platform?: string; architecture?: string } = {},
 ): string {
   try {
@@ -110,7 +119,22 @@ export function resolvePinnedOpenCodeCommand(
     if (!candidates) {
       throw new Error("OpenCode native target is not qualified");
     }
-    const manifestPath = realpathSync(createRequire(issuer).resolve("opencode-ai/package.json"));
+    const installedRoot = issuer === undefined ? validateInstalledRuntimeRoot(process.env) : null;
+    const canonicalInstalledRoot = installedRoot !== null ? realpathSync(installedRoot) : null;
+    const assertInsideInstalledRoot = (target: string): void => {
+      if (canonicalInstalledRoot === null) return;
+      const rel = relative(canonicalInstalledRoot, target);
+      if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new Error("OpenCode package escapes the installed Bostan runtime root");
+      }
+    };
+    const effectiveIssuer =
+      issuer ??
+      (canonicalInstalledRoot
+        ? pathToFileURL(resolve(canonicalInstalledRoot, "package.json")).href
+        : import.meta.url);
+    const manifestPath = realpathSync(createRequire(effectiveIssuer).resolve("opencode-ai/package.json"));
+    assertInsideInstalledRoot(manifestPath);
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     if (manifest.name !== "opencode-ai" || manifest.version !== QUALIFIED_OPENCODE_VERSION) {
       throw new Error(`OpenCode package version mismatch: expected opencode-ai@${QUALIFIED_OPENCODE_VERSION}`);
@@ -129,6 +153,7 @@ export function resolvePinnedOpenCodeCommand(
         }
         throw error;
       }
+      assertInsideInstalledRoot(platformManifest);
       const metadata = JSON.parse(readFileSync(platformManifest, "utf8"));
       if (metadata.name !== name || metadata.version !== QUALIFIED_OPENCODE_VERSION
         || !Array.isArray(metadata.os) || !metadata.os.includes(platform)
@@ -181,7 +206,7 @@ export interface OpenCodeServerDriverOptions {
   command?: string;
   /** Inherited runner-owned executable descriptor duplicated into the child. */
   commandFd?: number;
-  /** Runner-owned executable path lifecycle used only by the macOS proxy. */
+  /** Runner-owned executable path lifecycle used by the macOS and Windows proxies. */
   commandLifecycle?: {
     beforeSpawn(): void;
     afterSpawn(): void;
@@ -2398,37 +2423,102 @@ async function startRuntime(input: {
   const password = randomBytes(32).toString("base64url");
   const username = "paperclip";
   const authHeader = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
-  const configHome = join(input.root, "config");
-  const dataHome = join(input.root, "data");
-  const cacheHome = join(input.root, "cache");
-  await Promise.all([
-    mkdir(join(configHome, "opencode"), { recursive: true, mode: 0o700 }),
-    mkdir(dataHome, { recursive: true, mode: 0o700 }),
-    mkdir(cacheHome, { recursive: true, mode: 0o700 }),
-  ]);
-  // HOME contains a read-only skill snapshot, whose destination must be fresh.
-  // Keep OpenCode's XDG data stable for provider-session recovery while giving
-  // every launch (including retries and recovery) a new isolated HOME.
-  const isolatedHome = await mkdtemp(join(input.root, "home-"));
-  await chmod(isolatedHome, 0o700);
+  let aliasParent: string | null = null;
+  let aliasRoot: string | null = null;
+  let effectiveRoot = input.root;
+  const cleanupAlias = async () => {
+    const target = aliasRoot;
+    const parent = aliasParent;
+    aliasRoot = null;
+    aliasParent = null;
+    if (target) {
+      await rmdir(target)
+        .catch(() => unlink(target))
+        .catch(() => undefined);
+    }
+    const targetGone = target
+      ? await lstat(target).then(
+          () => false,
+          (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+        )
+      : true;
+    if (parent && targetGone) {
+      await rmdir(parent).catch(() => undefined);
+    }
+  };
+  if (globalThis.process.platform === "win32" && input.root.length > 120) {
+    try {
+      const canonicalInputRoot = await realpath(input.root);
+      aliasParent = await mkdtemp(join(tmpdir(), "boc-"));
+      await chmod(aliasParent, 0o700);
+      const parentStat = await lstat(aliasParent);
+      if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
+        throw new Error("OpenCode short-path alias parent is unsafe");
+      }
+      aliasRoot = join(aliasParent, "r");
+      await symlink(canonicalInputRoot, aliasRoot, "junction");
+      if ((await realpath(aliasRoot)) !== canonicalInputRoot) {
+        throw new Error("OpenCode short-path alias target mismatch");
+      }
+      if (aliasRoot.length < canonicalInputRoot.length) {
+        effectiveRoot = aliasRoot;
+      } else {
+        await cleanupAlias();
+      }
+    } catch (error) {
+      await cleanupAlias();
+      throw error;
+    }
+  }
+  const configHome = join(effectiveRoot, "config");
+  const dataHome = join(effectiveRoot, "data");
+  const cacheHome = join(effectiveRoot, "cache");
+  const tempHome = join(effectiveRoot, "tmp");
+  let isolatedHome = "";
+  const cleanupIsolatedHome = async () => {
+    if (!isolatedHome) return;
+    await releaseMaterializedNativeRuntimeSkills(
+      join(isolatedHome, ".claude", "skills"),
+    ).catch(() => undefined);
+    await rm(isolatedHome, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
+  };
   try {
+    await Promise.all([
+      mkdir(join(configHome, "opencode"), { recursive: true, mode: 0o700 }),
+      mkdir(dataHome, { recursive: true, mode: 0o700 }),
+      mkdir(cacheHome, { recursive: true, mode: 0o700 }),
+      ...(globalThis.process.platform === "win32"
+        ? [mkdir(tempHome, { recursive: true, mode: 0o700 })]
+        : []),
+    ]);
+    // HOME contains a read-only skill snapshot, whose destination must be fresh.
+    // Keep OpenCode's XDG data stable for provider-session recovery while giving
+    // every launch (including retries and recovery) a new isolated HOME.
+    isolatedHome = await mkdtemp(join(effectiveRoot, "home-"));
+    await chmod(isolatedHome, 0o700);
     await materializeNativeRuntimeSkills(
       input.options.runtimeContext ?? null,
       join(isolatedHome, ".claude", "skills"),
     );
   } catch (error) {
-    await rm(isolatedHome, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    await cleanupIsolatedHome();
+    if (globalThis.process.platform === "win32") {
+      await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+    }
+    await cleanupAlias();
     throw error;
   }
   const bridge = await startOpenCodeMcpBridge({
     tools: input.options.dynamicTools,
     handler: input.dispatch,
   }).catch(async (error) => {
-    await rm(isolatedHome, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    await cleanupIsolatedHome();
+    if (globalThis.process.platform === "win32") {
+      await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+    }
+    await cleanupAlias();
     throw error;
   });
   const assignedMcp = nativeMcpLaunchBinding(
@@ -2453,15 +2543,29 @@ async function startRuntime(input: {
   // macOS). Permit the assigned workspace under either spelling; operations
   // within it still obey the selected allow/ask/deny permission mode.
   const externalDirectories: Record<string, string> = { "*": "deny" };
-  for (const root of new Set([input.cwd, await realpath(input.cwd)])) {
-    externalDirectories[root] = "allow";
-    externalDirectories[`${root}/**`] = "allow";
+  try {
+    for (const root of new Set([input.cwd, await realpath(input.cwd)])) {
+      externalDirectories[root] = "allow";
+      externalDirectories[`${root}/**`] = "allow";
+    }
+  } catch (error) {
+    await bridge.close().catch(() => {});
+    await cleanupIsolatedHome();
+    if (globalThis.process.platform === "win32") {
+      await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+    }
+    await cleanupAlias();
+    throw error;
   }
   if (instructionRoot) externalDirectories[`${instructionRoot}/**`] = "allow";
   const providerProxy = modelProvider === "paperclip" && input.options.environment?.PAPERCLIP_AI_PROVIDER_URL
     ? await startOpenCodeProviderProxy(input.options.environment.PAPERCLIP_AI_PROVIDER_URL, input.options.environment.PAPERCLIP_AI_PROVIDER_KEY ?? "", providerModelId, input.options.environment).catch(async error => {
         await bridge.close().catch(() => {});
-        await rm(isolatedHome, { recursive: true, force: true }).catch(() => {});
+        await cleanupIsolatedHome();
+        if (globalThis.process.platform === "win32") {
+          await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+        }
+        await cleanupAlias();
         throw error;
       })
     : null;
@@ -2574,7 +2678,29 @@ async function startRuntime(input: {
         OPENCODE_DISABLE_DEFAULT_PLUGINS: "true",
         OPENCODE_SERVER_USERNAME: username,
         OPENCODE_SERVER_PASSWORD: password,
-        ...(providerProxy ? { NO_PROXY: [input.options.environment?.no_proxy ?? input.options.environment?.NO_PROXY, "127.0.0.1", "localhost"].filter(Boolean).join(",") } : {}),
+        ...(globalThis.process.platform === "win32"
+          ? {
+              USERPROFILE: isolatedHome,
+              APPDATA: configHome,
+              LOCALAPPDATA: dataHome,
+              TEMP: tempHome,
+              TMP: tempHome,
+              TMPDIR: tempHome,
+              ...(ollamaBaseUrl ? { OLLAMA_HOST: new URL(ollamaBaseUrl).origin } : {}),
+            }
+          : {}),
+        ...(providerProxy || ollamaBaseUrl
+          ? (() => {
+              const noProxy = [
+                input.options.environment?.no_proxy ?? input.options.environment?.NO_PROXY,
+                "127.0.0.1",
+                "localhost",
+              ]
+                .filter(Boolean)
+                .join(",");
+              return { NO_PROXY: noProxy, no_proxy: noProxy };
+            })()
+          : {}),
       },
     );
     const isolateProcessGroup = input.options.isolateProcessGroup ?? true;
@@ -2697,9 +2823,11 @@ async function startRuntime(input: {
         await rm(join(configHome, "opencode", "opencode.json"), {
           force: true,
         }).catch(() => undefined);
-        await rm(isolatedHome, { recursive: true, force: true }).catch(
-          () => undefined,
-        );
+        await cleanupIsolatedHome();
+        if (globalThis.process.platform === "win32") {
+          await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+        }
+        await cleanupAlias();
         if (closeInput.finalizeTrace !== false) {
           await input.trace?.finish({ reason: closeInput.reason ?? null });
         }
@@ -2714,9 +2842,11 @@ async function startRuntime(input: {
     await rm(join(configHome, "opencode", "opencode.json"), {
       force: true,
     }).catch(() => undefined);
-    await rm(isolatedHome, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    await cleanupIsolatedHome();
+    if (globalThis.process.platform === "win32") {
+      await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+    }
+    await cleanupAlias();
     throw error;
   }
 }
@@ -3038,7 +3168,7 @@ async function waitForHealth(
   diagnostics: () => string,
   trace: ProviderTraceFileSink | null,
 ): Promise<unknown> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + (globalThis.process.platform === "win32" ? 30_000 : 10_000);
   while (Date.now() < deadline) {
     if (process.exitCode !== null || process.signalCode !== null) {
       const detail = redact(diagnostics());
@@ -3142,11 +3272,16 @@ function sanitizedEnvironment(
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "OPENROUTER_API_KEY",
+    ...(globalThis.process.platform === "win32"
+      ? ["SystemRoot", "WINDIR", "SystemDrive", "ComSpec", "PATHEXT", "PROCESSOR_ARCHITECTURE"]
+      : []),
   ];
   const result: NodeJS.ProcessEnv = {};
   const candidate = source ?? process.env;
-  for (const key of allowed)
-    if (candidate[key] !== undefined) result[key] = candidate[key];
+  for (const key of allowed) {
+    const value = key === "PATH" ? (candidate.PATH ?? candidate.Path) : candidate[key];
+    if (value !== undefined) result[key] = value;
+  }
   return { ...result, ...githubCredentialEnvironment(source ?? {}), ...overrides };
 }
 

@@ -1307,6 +1307,32 @@ describe("native provider usage normalization", () => {
   it("does not treat a protocol-default price as free usage", () => {
     expect(nativeUsageCostUsd({ runDelta: { inputTokens: 20, outputTokens: 10, providerCostUsd: 0 } })).toBeUndefined();
   });
+  it("certifies zero cost for complete local Ollama usage without accepting metered or incomplete zeroes", () => {
+    expect(
+      nativeUsageCostUsd(
+        { runDelta: { inputTokens: 20, outputTokens: 10, providerCostUsd: 0 }, runDeltaComplete: true },
+        { kind: "opencode", model: "ollama/qwen2.5-coder:1.5b", permissionMode: "deny" },
+      ),
+    ).toBe(0);
+    expect(
+      nativeUsageCostUsd(
+        { runDelta: { inputTokens: 20, outputTokens: 10, providerCostUsd: 0 }, runDeltaComplete: false },
+        { kind: "opencode", model: "ollama/qwen2.5-coder:1.5b", permissionMode: "deny" },
+      ),
+    ).toBeUndefined();
+    expect(
+      nativeUsageCostUsd(
+        { runDelta: { inputTokens: 20, outputTokens: 10, providerCostUsd: 0 }, runDeltaComplete: true },
+        { kind: "opencode", model: "openrouter/deepseek/test", permissionMode: "deny" },
+      ),
+    ).toBeUndefined();
+    expect(
+      nativeUsageCostUsd(
+        { runDelta: { inputTokens: 20, outputTokens: 10, providerCostUsd: 0 }, runDeltaComplete: true },
+        { kind: "codex", model: "gpt-6-astra" } as NativeExecutionInput["provider"],
+      ),
+    ).toBeUndefined();
+  });
   it("reports the actual runtime billing identity", () => {
     expect(resolveNativeBilling({ kind: "opencode", model: "openrouter/deepseek/test", permissionMode: "allow" }))
       .toEqual({ provider: "deepseek", biller: "openrouter", billingType: "unknown" });

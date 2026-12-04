@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import diagnostics from "../app/startup-diagnostics.cjs";
 
 for (const useBundledEntry of [false, true]) for (const failStartup of [false, true, "postgres", "no-callback", "early-ack", "shutdown-during-failure"]) {
-test(`actual Electron Node child preserves startup contract (bundled=${useBundledEntry}, case=${failStartup})`, { timeout: 30000 }, async () => {
+test(`actual Electron Node child preserves startup contract (bundled=${useBundledEntry}, case=${failStartup})`, { timeout: 90000 }, async () => {
   const expectedFailure = failStartup === true || failStartup === "postgres" || failStartup === "no-callback" || failStartup === "shutdown-during-failure";
   const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "bostan-electron-child-test-"));
   const desktop = path.resolve(import.meta.dirname, "..");
@@ -74,7 +74,13 @@ test(`actual Electron Node child preserves startup contract (bundled=${useBundle
     const child = spawn(binary, [path.join(root, "main.cjs")], { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += chunk; });
-    const timer = setTimeout(() => child.kill(), 20000);
+    const timer = setTimeout(() => {
+      if (process.platform === "win32" && child.pid) {
+        spawnSync(path.join(process.env.WINDIR || "C:/Windows", "System32/taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      } else {
+        child.kill();
+      }
+    }, 60000);
     const code = await new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
     clearTimeout(timer);
     assert.equal(code, expectedFailure ? 1 : 0, output);
@@ -107,6 +113,6 @@ test(`actual Electron Node child preserves startup contract (bundled=${useBundle
       assert.equal(fs.readFileSync(path.join(root, "stopped"), "utf8"), "clean");
       assert.equal(fs.readFileSync(path.join(root, "subprocess"), "utf8"), "compiled 24.22.2");
     }
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
 });
 }

@@ -35,6 +35,7 @@ import type { PrpEvent } from "../../protocol/replay-contract.js";
 import {
   OpenCodeServerDriver,
   openCodeServerDriverInternals,
+  resolvePinnedOpenCodeCommand,
 } from "./opencode-server-driver.js";
 
 const roots: string[] = [];
@@ -2873,4 +2874,82 @@ describe("OpenCodeServerDriver", () => {
     expect(error).toContain("Gateway rejected [REDACTED]");
     expect(error).not.toContain(key);
   });
+
+  it("opens and cleans up read-only skills and short-path aliases under deep runtime roots", async () => {
+    const baseRoot = await realpath(await mkdtemp(join(tmpdir(), "paperclip-opencode-deep-")));
+    const deepRuntimeRoot = join(
+      baseRoot,
+      "instances",
+      "desktop",
+      "runtime",
+      "paperclip-runner",
+      "sessions",
+      "a".repeat(64),
+      "b".repeat(64),
+      "opencode",
+    );
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), "paperclip-opencode-ws-")));
+    const skillRoot = join(baseRoot, "skill");
+    const instructionRoot = join(baseRoot, "instructions");
+    roots.push(baseRoot, workspace);
+    await Promise.all([
+      mkdir(deepRuntimeRoot, { recursive: true }),
+      mkdir(join(skillRoot, "references"), { recursive: true }),
+      mkdir(instructionRoot, { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(join(skillRoot, "SKILL.md"), "# Assigned\nRead references/support.md\n"),
+      writeFile(join(skillRoot, "references", "support.md"), "skill support\n"),
+      writeFile(join(instructionRoot, "AGENTS.md"), "Read instructions.\n"),
+    ]);
+    const command = process.platform === "win32" ? resolvePinnedOpenCodeCommand() : fixture;
+    if (process.platform !== "win32") await chmod(fixture, 0o755);
+    const beforeAliases = new Set(
+      (await readdir(tmpdir())).filter((entry) => entry.startsWith("boc-")),
+    );
+    const driver = new OpenCodeServerDriver({
+      model: "ollama/qwen2.5-coder:1.5b",
+      runtimeDirectory: deepRuntimeRoot,
+      command,
+      runtimeContext: runtimeContext(skillRoot, instructionRoot),
+      environment: {
+        PATH: process.env.PATH,
+        ...(process.platform === "win32"
+          ? {
+              PATHEXT: process.env.PATHEXT,
+              SystemRoot: process.env.SystemRoot,
+              WINDIR: process.env.WINDIR,
+              SystemDrive: process.env.SystemDrive,
+              ComSpec: process.env.ComSpec,
+              OLLAMA_HOST: "http://127.0.0.1:11434",
+            }
+          : {}),
+      },
+    });
+    let session: Awaited<ReturnType<typeof driver.openSession>> | null = null;
+    try {
+      session = await driver.openSession({
+        runId: "run-deep-root",
+        normalizedSessionId: "session-00000000-0000-4000-8000-000000000001_00000000-0000-4000-8000-000000000002",
+        workingDirectory: workspace,
+      });
+      const sessionDir = join(
+        deepRuntimeRoot,
+        "session-00000000-0000-4000-8000-000000000001_00000000-0000-4000-8000-000000000002",
+      );
+      const activeEntries = await readdir(sessionDir);
+      expect(activeEntries.some((entry) => entry.startsWith("home-"))).toBe(true);
+      await session.close();
+      session = null;
+      const entriesAfterClose = await readdir(sessionDir);
+      expect(entriesAfterClose.some((entry) => entry.startsWith("home-"))).toBe(false);
+      expect(entriesAfterClose).toContain("data");
+      const newAliases = (await readdir(tmpdir())).filter(
+        (entry) => entry.startsWith("boc-") && !beforeAliases.has(entry),
+      );
+      expect(newAliases).toEqual([]);
+    } finally {
+      await session?.close().catch(() => undefined);
+    }
+  }, 60_000);
 });

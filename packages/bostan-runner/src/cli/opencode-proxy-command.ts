@@ -11,6 +11,7 @@ import {
   rmdirSync,
   unlinkSync,
   writeSync,
+  type Stats,
 } from "node:fs";
 import { basename, dirname, isAbsolute } from "node:path";
 
@@ -33,6 +34,7 @@ export function withoutAmbientOpenCodeCommand(
  */
 export function trustedOpenCodeLaunchBinding(
   args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
 ): {
   command: string;
   commandFd?: number;
@@ -45,7 +47,7 @@ export function trustedOpenCodeLaunchBinding(
   const command = args.length === 2 && args[0] === TRUSTED_OPENCODE_EXECUTABLE_ARG
     ? args[1]!
     : "";
-  const matched = process.platform === "linux"
+  const matched = platform === "linux"
     ? command.match(/^\/proc\/self\/fd\/(\d+)$/)
     : null;
   const commandFd = Number(matched?.[1]);
@@ -83,7 +85,7 @@ export function trustedOpenCodeLaunchBinding(
     return metadata!;
   };
   if (
-    process.platform === "darwin" &&
+    platform === "darwin" &&
     isAbsolute(command) &&
     basename(command) === "launch" &&
     /^\.paperclip-verified-executable-[0-9a-f]{32}$/.test(
@@ -198,6 +200,71 @@ export function trustedOpenCodeLaunchBinding(
           materialized = false;
           materializedIdentity = undefined;
         },
+      },
+    };
+  }
+  if (
+    platform === "win32" &&
+    isAbsolute(command) &&
+    /\.exe$/i.test(command)
+  ) {
+    const assertWindowsExecutable = (expected?: { size: number; mtimeMs: number }) => {
+      let metadata: Stats | undefined;
+      let valid = false;
+      try {
+        metadata = lstatSync(command);
+        valid =
+          metadata.isFile() &&
+          !metadata.isSymbolicLink() &&
+          metadata.size >= 64 &&
+          (expected === undefined ||
+            (metadata.size === expected.size && metadata.mtimeMs === expected.mtimeMs));
+      } catch {
+        valid = false;
+      }
+      if (!valid || !metadata) {
+        throw new Error(
+          `OpenCode ${QUALIFIED_OPENCODE_VERSION} runner-owned executable binding is unavailable; refusing ambient PATH or PAPERCLIP_OPENCODE_COMMAND fallback`,
+        );
+      }
+      return metadata;
+    };
+    const hasPeSignature = (fileSize: number) => {
+      let fd: number | undefined;
+      try {
+        fd = openSync(command, "r");
+        const dosHeader = Buffer.allocUnsafe(64);
+        if (readSync(fd, dosHeader, 0, 64, 0) !== 64 || dosHeader.toString("ascii", 0, 2) !== "MZ") {
+          return false;
+        }
+        const peOffset = dosHeader.readUInt32LE(0x3c);
+        if (peOffset < 64 || peOffset + 4 > fileSize) {
+          return false;
+        }
+        const peHeader = Buffer.allocUnsafe(4);
+        return readSync(fd, peHeader, 0, 4, peOffset) === 4 && peHeader.toString("ascii", 0, 4) === "PE\0\0";
+      } catch {
+        return false;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+    };
+    const initialMetadata = assertWindowsExecutable();
+    if (!hasPeSignature(initialMetadata.size)) {
+      throw new Error(
+        `OpenCode ${QUALIFIED_OPENCODE_VERSION} runner-owned executable binding is unavailable; refusing ambient PATH or PAPERCLIP_OPENCODE_COMMAND fallback`,
+      );
+    }
+    const expected = { size: initialMetadata.size, mtimeMs: initialMetadata.mtimeMs };
+    const revalidate = () => {
+      assertWindowsExecutable(expected);
+    };
+    return {
+      command,
+      commandLifecycle: {
+        beforeSpawn: revalidate,
+        afterSpawn: revalidate,
+        afterExit: revalidate,
       },
     };
   }

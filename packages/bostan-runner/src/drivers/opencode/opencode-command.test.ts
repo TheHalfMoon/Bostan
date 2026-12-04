@@ -63,3 +63,55 @@ it("rejects executables outside the platform package or without POSIX execute pe
     expect(() => resolvePinnedOpenCodeCommand(install.issuer, { platform: "darwin", architecture: "arm64" })).toThrow("escapes its qualified platform package");
   }
 });
+
+it("anchors default OpenCode resolution to BOSTAN_DESKTOP_SERVER_ROOT when packaged", async () => {
+  const install = await installed("vendored", process.platform, process.arch,
+    process.platform === "win32" ? "opencode-windows-x64-baseline"
+      : process.platform === "darwin" ? (process.arch === "arm64" ? "opencode-darwin-arm64" : "opencode-darwin-x64-baseline")
+      : "opencode-linux-x64-baseline");
+  await writeFile(join(install.root, "package.json"), JSON.stringify({ name: "@bostan/server", type: "module" }));
+  const previousPackaged = process.env.BOSTAN_DESKTOP_PACKAGED;
+  const previousRoot = process.env.BOSTAN_DESKTOP_SERVER_ROOT;
+  try {
+    process.env.BOSTAN_DESKTOP_PACKAGED = "1";
+    process.env.BOSTAN_DESKTOP_SERVER_ROOT = install.root;
+    expect(resolvePinnedOpenCodeCommand(undefined, { platform: process.platform, architecture: process.arch }))
+      .toBe(install.executable);
+    process.env.BOSTAN_DESKTOP_SERVER_ROOT = "relative/runtime";
+    expect(() => resolvePinnedOpenCodeCommand()).toThrow("missing or invalid installed Bostan runtime root");
+  } finally {
+    if (previousPackaged === undefined) delete process.env.BOSTAN_DESKTOP_PACKAGED;
+    else process.env.BOSTAN_DESKTOP_PACKAGED = previousPackaged;
+    if (previousRoot === undefined) delete process.env.BOSTAN_DESKTOP_SERVER_ROOT;
+    else process.env.BOSTAN_DESKTOP_SERVER_ROOT = previousRoot;
+  }
+});
+
+it("rejects OpenCode packages symlinked outside BOSTAN_DESKTOP_SERVER_ROOT when packaged", async () => {
+  const pkgName = process.platform === "win32" ? "opencode-windows-x64-baseline"
+    : process.platform === "darwin" ? (process.arch === "arm64" ? "opencode-darwin-arm64" : "opencode-darwin-x64-baseline")
+    : "opencode-linux-x64-baseline";
+  const outsideInstall = await installed("vendored", process.platform, process.arch, pkgName);
+  const serverRoot = await realpath(await mkdtemp(join(tmpdir(), "bostan-opencode-packaged-escape-")));
+  roots.push(serverRoot);
+  await writeFile(join(serverRoot, "package.json"), JSON.stringify({ name: "@bostan/server", type: "module" }));
+  await mkdir(join(serverRoot, "node_modules"), { recursive: true });
+  await symlink(
+    join(outsideInstall.root, "node_modules", "opencode-ai"),
+    join(serverRoot, "node_modules", "opencode-ai"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const previousPackaged = process.env.BOSTAN_DESKTOP_PACKAGED;
+  const previousRoot = process.env.BOSTAN_DESKTOP_SERVER_ROOT;
+  try {
+    process.env.BOSTAN_DESKTOP_PACKAGED = "1";
+    process.env.BOSTAN_DESKTOP_SERVER_ROOT = serverRoot;
+    expect(() => resolvePinnedOpenCodeCommand(undefined, { platform: process.platform, architecture: process.arch }))
+      .toThrow("escapes the installed Bostan runtime root");
+  } finally {
+    if (previousPackaged === undefined) delete process.env.BOSTAN_DESKTOP_PACKAGED;
+    else process.env.BOSTAN_DESKTOP_PACKAGED = previousPackaged;
+    if (previousRoot === undefined) delete process.env.BOSTAN_DESKTOP_SERVER_ROOT;
+    else process.env.BOSTAN_DESKTOP_SERVER_ROOT = previousRoot;
+  }
+});

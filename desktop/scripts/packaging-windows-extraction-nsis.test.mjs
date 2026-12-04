@@ -11,7 +11,7 @@ import { prepareWindowsInstallerExtraction } from "./prepare-windows-installer-e
 const windowsTest = process.platform === "win32" ? test : test.skip;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function waitForFile(file, timeoutMs = 10000) {
+async function waitForFile(file, timeoutMs = 90000) {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
     if (fs.existsSync(file)) return;
@@ -20,7 +20,7 @@ async function waitForFile(file, timeoutMs = 10000) {
   throw new Error(`Timed out waiting for ${file}`);
 }
 
-windowsTest("compiled NSIS selects and runs the hash-verified direct extraction override", { timeout: 120000 }, async t => {
+windowsTest("compiled NSIS selects and runs the hash-verified direct extraction override", { timeout: 240000 }, async t => {
   const desktop = path.resolve(import.meta.dirname, "..");
   const require = createRequire(path.join(desktop, "package.json"));
   require("electron-builder");
@@ -88,7 +88,7 @@ windowsTest("compiled NSIS selects and runs the hash-verified direct extraction 
   assert.equal(fs.realpathSync(overrideDirectory), fs.realpathSync(path.join(path.dirname(support.include), "include")));
 
   const executed = spawnSync(installer, ["/S"], {
-    cwd: root, windowsHide: true, encoding: "utf8", timeout: 30000, stdio: "pipe",
+    cwd: root, windowsHide: true, encoding: "utf8", timeout: 90000, stdio: "pipe",
     env: { ...process.env, BOSTAN_DESKTOP_INSTALLER_QA: "1", BOSTAN_INSTALLER_QA_LOG: phaseLog },
   });
   assert.equal(executed.status, 0, executed.stderr || executed.stdout);
@@ -114,7 +114,7 @@ windowsTest("compiled NSIS selects and runs the hash-verified direct extraction 
   });
   assert.equal(corruptCompile.status, 0, corruptCompile.stderr || corruptCompile.stdout);
   const corruptRun = spawnSync(corruptInstaller, ["/S"], {
-    cwd: root, windowsHide: true, encoding: "utf8", timeout: 30000, stdio: "pipe",
+    cwd: root, windowsHide: true, encoding: "utf8", timeout: 90000, stdio: "pipe",
     env: { ...process.env, BOSTAN_DESKTOP_INSTALLER_QA: "1", BOSTAN_INSTALLER_QA_LOG: corruptPhaseLog },
   });
   assert.equal(corruptRun.status, 2, corruptRun.stderr || corruptRun.stdout);

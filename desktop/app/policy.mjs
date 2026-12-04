@@ -43,6 +43,14 @@ export function desktopEnvironment({ dataDir, port, inherited = process.env }) {
   const keys = ["PATH", "Path", "SystemRoot", "WINDIR", "SystemDrive", "ComSpec",
     "PATHEXT", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP"];
   for (const key of keys) if (inherited[key]) env[key] = inherited[key];
+  if (
+    typeof inherited.OLLAMA_HOST === "string" &&
+    /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::11434)?\/?$/i.test(
+      inherited.OLLAMA_HOST.trim(),
+    )
+  ) {
+    env.OLLAMA_HOST = inherited.OLLAMA_HOST.trim();
+  }
   return {
     ...env,
     HOME: dataDir, USERPROFILE: dataDir,

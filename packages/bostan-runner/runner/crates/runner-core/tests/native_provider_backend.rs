@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 const CODEX_ACPX_DIGEST: &str =
     "sha256:443491f4e814501a5dc47347e4510e84faeec9c9382e2d4e53bfe69386d5aabc";
 const PI_ACPX_DIGEST: &str =
-    "sha256:1d2adf6d88bde4971a009821dd68774da6067dd0ab9680816b7a2aff2f4311ef";
+    "sha256:e9157cc834815bd3492a035cb99ca7212d375c04bac0cd026337697c07e9ad1d";
 
 fn temporary_directory(label: &str) -> PathBuf {
     let nonce = SystemTime::now()

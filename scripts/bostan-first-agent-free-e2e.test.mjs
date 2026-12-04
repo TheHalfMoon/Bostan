@@ -298,6 +298,14 @@ test("packaged QA heartbeat diagnostics retain safe phase and provider failure s
       providerSessionEstablished: false, providerEventsExist: false, checkpointExists: false,
       safeSignal: "native_provider_process_exited" } });
   assert.doesNotMatch(JSON.stringify(events), /private|token|output|secret|hidden|Users/);
+  const longTail = safeHeartbeatQaEventDiagnostic([
+    ...Array.from({ length: 250 }, () => ({ eventType: "provider.event" })),
+    { eventType: "turn.completed" },
+    { eventType: "turn.cancelled" },
+  ]);
+  assert.equal(longTail.providerEvents, 250);
+  assert.equal(longTail.turnCompleted, 1);
+  assert.equal(longTail.turnCancelled, 1);
   const nativeDiagnostic = safeHeartbeatQaEventDiagnostic([{ eventType: "native.failure_diagnostic", payload: { failureDetail: {
     originalFailureCode: "native_session_interrupted", recoveryMode: "ambiguous_state", failureStage: "runner_backend_setup",
     failureType: "TypeError", nativeErrorCode: "ECONNRESET", safeSignal: "runtime_process_missing",

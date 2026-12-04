@@ -1,4 +1,6 @@
-use std::fs::{self, File};
+use std::fs;
+#[cfg(not(windows))]
+use std::fs::File;
 
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -53,6 +55,18 @@ fn verify_launch_artifact_with_role(
             "resolved qualified {label} must be a regular file"
         )));
     }
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x0000_0001)
+            .open(&canonical)
+            .map_err(|error| {
+                DurableRunnerError::invalid(format!("failed to open qualified {label}: {error}"))
+            })?
+    };
+    #[cfg(not(windows))]
     let file = File::open(&canonical).map_err(|error| {
         DurableRunnerError::invalid(format!("failed to open qualified {label}: {error}"))
     })?;

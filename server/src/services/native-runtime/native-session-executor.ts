@@ -755,7 +755,11 @@ const NATIVE_PROVIDER_HOST_ENV_KEYS = [
   "XDG_CACHE_HOME",
   "XDG_DATA_HOME",
   "SystemRoot",
+  "WINDIR",
+  "SystemDrive",
+  "ComSpec",
   "PATHEXT",
+  "OLLAMA_HOST",
 ] as const;
 
 async function measureNativeRunnerSpan<T>(
@@ -790,14 +794,22 @@ export function buildNativeProviderEnvironment(
   host: NodeJS.ProcessEnv = process.env,
   assignedWorkspaceCwd?: string,
 ): NodeJS.ProcessEnv {
-  const inherited = Object.fromEntries(
-    NATIVE_PROVIDER_HOST_ENV_KEYS.flatMap((key) => {
-      const value = host[key];
-      return typeof value === "string" && value.length > 0
-        ? [[key, value]]
-        : [];
-    }),
-  );
+  const inherited: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(
+      NATIVE_PROVIDER_HOST_ENV_KEYS.flatMap((key) => {
+        const value = host[key];
+        return typeof value === "string" && value.length > 0
+          ? [[key, value]]
+          : [];
+      }),
+    ),
+    ...(host.BOSTAN_DESKTOP_PACKAGED === "1" && host.ELECTRON_RUN_AS_NODE === "1"
+      ? { ELECTRON_RUN_AS_NODE: "1" }
+      : {}),
+  };
+  if (!inherited.PATH && typeof host.Path === "string" && host.Path.length > 0) {
+    inherited.PATH = host.Path;
+  }
   const environment = { ...inherited, ...configured };
   if (assignedWorkspaceCwd?.trim()) {
     environment.PAPERCLIP_WORKSPACE_CWD = assignedWorkspaceCwd;
@@ -10201,6 +10213,16 @@ function createNativeTurnAccounting(provider: NativeExecutionInput["provider"]) 
   };
 }
 
+function isVerifiedZeroCostLocalNativeProvider(
+  provider?: NativeExecutionInput["provider"],
+): boolean {
+  return (
+    provider?.kind === "opencode" &&
+    typeof provider.model === "string" &&
+    provider.model.startsWith("ollama/")
+  );
+}
+
 export function nativeUsageCostUsd(
   usage: Record<string, unknown> | null,
   provider?: NativeExecutionInput["provider"],
@@ -10215,10 +10237,19 @@ export function nativeUsageCostUsd(
   const direct = numericUsageField(measurement, ["cacheAdjustedCostUsd", "providerCostUsd", "costUsd"])
     ?? (hasRunDelta ? undefined : numericUsageField(usage, ["cacheAdjustedCostUsd", "providerCostUsd", "costUsd"]));
   // PRP currently defaults an absent providerCostUsd to zero. That zero is
-  // not proof of a free request when the runtime observed token consumption.
+  // not proof of a free request when the runtime observed token consumption,
+  // except for native OpenCode `ollama/*` models whose driver transport is
+  // strictly confined to a local loopback Ollama endpoint.
   if (direct !== undefined && direct > 0) return direct;
   const normalized = normalizeNativeUsage(usage);
-  if (direct === 0 && normalized && Object.values(normalized).every(value => value === 0)) return 0;
+  if (
+    direct === 0 &&
+    normalized &&
+    (Object.values(normalized).every((value) => value === 0) ||
+      isVerifiedZeroCostLocalNativeProvider(provider))
+  ) {
+    return 0;
+  }
   const cost = record(hasRunDelta ? measurement.cost : usage.cost);
   const currency =
     typeof cost.currency === "string" ? cost.currency.toUpperCase() : "USD";

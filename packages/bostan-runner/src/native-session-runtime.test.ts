@@ -365,6 +365,68 @@ describe("executeNativeSession recovery", () => {
     expect(JSON.stringify(receipts)).not.toContain(error.message);
   });
 
+  it("records initial checkpoint persistence failure and closes the owned session before dispatch", async () => {
+    const receipts: NativeSessionStartupReceipt[] = [];
+    const failure = Object.assign(new Error("synthetic private checkpoint detail"), { code: "EIO" });
+    const snapshot: PersistedNativeSession = {
+      backendKind: "mock", sessionId: "driver-recovery", identity, providerSessionId: "provider-recovery",
+      cursor: null, activeTurnId: null, semanticResult: null, terminal: null,
+      terminalTurns: [], pendingRuntimeRequests: [], lineage: [],
+    };
+    const close = vi.fn<NativeSession["close"]>(async () => {});
+    const startTurn = vi.fn<NativeSession["startTurn"]>(async () => ({ turnId: "unexpected-turn" }));
+    const session: NativeSession = {
+      identity: () => identity,
+      async capabilities() { return { resume: false, typedEvents: true, steering: false, interruption: true }; },
+      async *events() {},
+      startTurn,
+      async result() { return null; },
+      async snapshot() { return snapshot; },
+      close,
+    };
+    const backend: NativeSessionBackend = {
+      async descriptor() {
+        return { kind: "mock", name: "checkpoint-failure", version: "1", capabilities: await session.capabilities() };
+      },
+      async openSession() { return session; },
+    };
+    const openRun = vi.fn<ControlPlanePort["openRun"]>(async () => {});
+    const checkpointSession = vi.fn<NonNullable<ControlPlanePort["checkpointSession"]>>(async () => { throw failure; });
+    const completeRun = vi.fn<ControlPlanePort["completeRun"]>(async () => {});
+    const onSession = vi.fn<(current: NativeSession | null) => void>();
+
+    await expect(executeNativeSession({
+      input,
+      backend,
+      controlPlane: {
+        openRun,
+        checkpointSession,
+        async appendEvent() { throw new Error("unexpected event"); },
+        async replayEvents() { return { events: [], highestContiguousSourceSeq: 0 }; },
+        completeRun,
+      },
+      runnerInstanceId: "runner-diagnostic",
+      controlPlaneInstanceId: "control-diagnostic",
+      keepSessionOpen: true,
+      onSession,
+      onStartupDiagnostic: (receipt) => receipts.push(receipt),
+    })).rejects.toBe(failure);
+
+    expect(openRun).toHaveBeenCalledOnce();
+    expect(checkpointSession).toHaveBeenCalledOnce();
+    expect(checkpointSession.mock.calls[0]?.[0]).toEqual(snapshot);
+    expect(receipts.slice(-2)).toMatchObject([
+      { phase: "initial_checkpoint_persistence", outcome: "started" },
+      { phase: "initial_checkpoint_persistence", outcome: "failed", failureClass: "storage_failure", cancelled: false },
+    ]);
+    expect(receipts.some(({ phase }) => phase === "start_turn")).toBe(false);
+    expect(JSON.stringify(receipts)).not.toContain(failure.message);
+    expect(onSession.mock.calls).toEqual([[session], [null]]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(completeRun).not.toHaveBeenCalled();
+  });
+
   it.each([
     "completed", "pending", "duplicate", "conflicting", "other turn", "newer turn",
     "wrong session", "invalid",

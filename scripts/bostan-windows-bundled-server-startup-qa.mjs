@@ -8,9 +8,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { desktopEnvironment } from "../desktop/app/policy.mjs";
+import { restoreRuntimeLinks } from "../desktop/app/runtime-links.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const runtimeRoot = path.resolve(process.argv[2] || path.join(repo, "desktop/dist/win-unpacked/resources/runtime"));
+if (process.platform === "win32" && fs.existsSync(path.join(runtimeRoot, "bostan-runtime-links.json"))) {
+  restoreRuntimeLinks(runtimeRoot);
+}
 const tempRoot = fs.realpathSync(os.tmpdir());
 const profile = fs.mkdtempSync(path.join(tempRoot, "bostan-bundled-startup-"));
 const appData = path.join(profile, "AppData", "Roaming");
@@ -39,7 +43,7 @@ const env = {
   SystemDrive: process.env.SystemDrive || "C:", ComSpec: process.env.ComSpec || "C:\\Windows\\System32\\cmd.exe",
   PATHEXT: process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD",
   HOME: profile, USERPROFILE: profile, APPDATA: appData, LOCALAPPDATA: localAppData, TEMP: temp, TMP: temp,
-  DO_NOT_TRACK: "1", OTEL_SDK_DISABLED: "true", BOSTAN_DESKTOP_SERVER_ROOT: runtimeRoot,
+  DO_NOT_TRACK: "1", OTEL_SDK_DISABLED: "true", BOSTAN_DESKTOP_SERVER_ROOT: runtimeRoot, BOSTAN_DESKTOP_PACKAGED: "1",
   ...policyEnv,
 };
 const modulePath = fileURLToPath(new URL("../desktop/app/server-child.mjs", import.meta.url));

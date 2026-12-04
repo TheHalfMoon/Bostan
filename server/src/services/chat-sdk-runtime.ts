@@ -16,10 +16,9 @@ import {
 } from "@chat-adapter/discord";
 import type { SlackAdapterConfig } from "@chat-adapter/slack";
 import { PaperclipSlackAdapter } from "./chat-channels/slack/adapter.js";
-import {
-  createTeamsAdapter,
-  type TeamsAdapter,
-  type TeamsAdapterConfig,
+import type {
+  TeamsAdapter,
+  TeamsAdapterConfig,
 } from "@chat-adapter/teams";
 import {
   createTelegramAdapter,
@@ -28,6 +27,8 @@ import {
   type TelegramRawMessage,
 } from "@chat-adapter/telegram";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import {
   Chat,
   type ActionEvent,
@@ -1345,6 +1346,22 @@ export function scopeMicrosoftTeamsEgress(
   return adapter;
 }
 
+const preloadedTeamsModule = process.env.VITEST
+  ? await import("@chat-adapter/teams")
+  : null;
+let cachedTeamsModule: typeof import("@chat-adapter/teams") | null =
+  preloadedTeamsModule;
+
+function loadTeamsAdapterModule(): typeof import("@chat-adapter/teams") {
+  if (!cachedTeamsModule) {
+    const entryUrl = import.meta.resolve("@chat-adapter/teams");
+    cachedTeamsModule = createRequire(entryUrl)(
+      fileURLToPath(entryUrl),
+    ) as typeof import("@chat-adapter/teams");
+  }
+  return cachedTeamsModule;
+}
+
 function createProviderAdapter(
   config: ResolvedChatSdkProviderConfig,
   logger: CreateChatSdkEndpointRuntimeOptions["logger"],
@@ -1473,7 +1490,7 @@ function createProviderAdapter(
         userName: config.userName,
       };
       return scopeMicrosoftTeamsEgress(
-        createTeamsAdapter(adapterConfig),
+        loadTeamsAdapterModule().createTeamsAdapter(adapterConfig),
         config.credentials.apiUrl,
         typeof callbacks.onTeamsFileConsent === "function",
       );

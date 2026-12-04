@@ -42,6 +42,10 @@ pub struct VerifiedProcessArtifact {
     file: Arc<File>,
     #[cfg(target_os = "macos")]
     executable: Option<Arc<NamedExecutableSnapshot>>,
+    #[cfg(target_os = "windows")]
+    expected_len: u64,
+    #[cfg(target_os = "windows")]
+    expected_modified: Option<std::time::SystemTime>,
 }
 
 impl VerifiedProcessArtifact {
@@ -60,15 +64,22 @@ impl VerifiedProcessArtifact {
         let file = sealed_snapshot(&display_path, &mut file, expected_sha256)?;
         #[cfg(target_os = "macos")]
         let file = unlinked_snapshot(&display_path, &mut file, expected_sha256)?;
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(target_os = "windows")]
+        let (file, expected_len, expected_modified) =
+            windows_locked_snapshot(&display_path, &mut file, expected_sha256)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         return Err(LocalRunnerError::invalid(
-            "verified process snapshots are supported only on Linux and macOS",
+            "verified process snapshots are supported only on Linux, macOS, and Windows",
         ));
         Ok(Self {
             display_path,
             file: Arc::new(file),
             #[cfg(target_os = "macos")]
             executable: None,
+            #[cfg(target_os = "windows")]
+            expected_len,
+            #[cfg(target_os = "windows")]
+            expected_modified,
         })
     }
 
@@ -393,6 +404,106 @@ fn unlinked_snapshot(
     result
 }
 
+#[cfg(target_os = "windows")]
+fn windows_locked_snapshot(
+    display_path: &Path,
+    source: &mut File,
+    expected_sha256: &str,
+) -> Result<(File, u64, Option<std::time::SystemTime>), LocalRunnerError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+
+    let path_metadata =
+        fs::symlink_metadata(display_path).map_err(|error| snapshot_error(display_path, error))?;
+    if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
+        return Err(snapshot_error(
+            display_path,
+            "verified Windows artifact must be a regular file, not a symlink",
+        ));
+    }
+    let source_metadata = source
+        .metadata()
+        .map_err(|error| snapshot_error(display_path, error))?;
+    let mut locked = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(display_path)
+        .map_err(|error| snapshot_error(display_path, error))?;
+    let before = locked
+        .metadata()
+        .map_err(|error| snapshot_error(display_path, error))?;
+    if before.len() != source_metadata.len()
+        || before.modified().ok() != source_metadata.modified().ok()
+        || before.len() != path_metadata.len()
+        || before.modified().ok() != path_metadata.modified().ok()
+    {
+        return Err(snapshot_error(
+            display_path,
+            "verified Windows artifact changed while locking",
+        ));
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut offset = 0_u64;
+    loop {
+        let count = locked
+            .read(&mut buffer)
+            .map_err(|error| snapshot_error(display_path, error))?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+        offset += count as u64;
+    }
+    let after = locked
+        .metadata()
+        .map_err(|error| snapshot_error(display_path, error))?;
+    let actual = format!("sha256:{:x}", digest.finalize());
+    if actual != expected_sha256 {
+        return Err(LocalRunnerError::invalid(format!(
+            "verified process artifact digest mismatch for {}",
+            display_path.display()
+        )));
+    }
+    if offset != before.len()
+        || before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
+    {
+        return Err(snapshot_error(
+            display_path,
+            "verified Windows artifact changed during digest verification",
+        ));
+    }
+    locked
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| snapshot_error(display_path, error))?;
+    Ok((locked, after.len(), after.modified().ok()))
+}
+
+#[cfg(target_os = "windows")]
+fn validate_windows_artifact(artifact: &VerifiedProcessArtifact) -> Result<(), LocalRunnerError> {
+    let path_metadata = fs::symlink_metadata(&artifact.display_path)
+        .map_err(|error| snapshot_error(&artifact.display_path, error))?;
+    let locked_metadata = artifact
+        .file
+        .metadata()
+        .map_err(|error| snapshot_error(&artifact.display_path, error))?;
+    if path_metadata.file_type().is_symlink()
+        || !path_metadata.is_file()
+        || path_metadata.len() != artifact.expected_len
+        || path_metadata.modified().ok() != artifact.expected_modified
+        || locked_metadata.len() != artifact.expected_len
+        || locked_metadata.modified().ok() != artifact.expected_modified
+    {
+        return Err(snapshot_error(
+            &artifact.display_path,
+            "verified Windows artifact metadata changed before spawn",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn copy_verified(
     source: &mut File,
     destination: &mut File,
@@ -558,6 +669,44 @@ impl VerifiedProcessLaunch {
             named_executable,
         })
     }
+
+    #[cfg(target_os = "windows")]
+    fn windows_command(&self) -> Result<WindowsVerifiedCommand, LocalRunnerError> {
+        validate_windows_artifact(&self.program)?;
+        let mut locked_files = Vec::with_capacity(self.args.len() + 1);
+        locked_files.push(self.program.file.clone());
+        let mut args = Vec::with_capacity(self.args.len());
+        for argument in &self.args {
+            match argument {
+                VerifiedProcessArgument::Literal(value) => args.push(value.clone()),
+                VerifiedProcessArgument::Artifact(artifact)
+                | VerifiedProcessArgument::ExecutableArtifact(artifact) => {
+                    validate_windows_artifact(artifact)?;
+                    locked_files.push(artifact.file.clone());
+                    args.push(artifact.display_path.to_string_lossy().into_owned());
+                }
+                VerifiedProcessArgument::CommonJsArtifact(artifact) => {
+                    validate_windows_artifact(artifact)?;
+                    locked_files.push(artifact.file.clone());
+                    args.push("--eval".to_owned());
+                    args.push(VERIFIED_COMMONJS_ARTIFACT_LOADER.to_owned());
+                    args.push(artifact.display_path.to_string_lossy().into_owned());
+                }
+            }
+        }
+        Ok(WindowsVerifiedCommand {
+            program: self.program.display_path.clone(),
+            args,
+            locked_files,
+        })
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct WindowsVerifiedCommand {
+    program: PathBuf,
+    args: Vec<String>,
+    locked_files: Vec<Arc<File>>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -926,6 +1075,8 @@ pub struct SupervisedProcess {
     _temporary_executables: Vec<TemporaryExecutable>,
     #[cfg(target_os = "macos")]
     _named_executable: Option<Arc<NamedExecutableSnapshot>>,
+    #[cfg(target_os = "windows")]
+    _locked_files: Vec<Arc<File>>,
 }
 
 impl SupervisedProcess {
@@ -1012,7 +1163,26 @@ impl SupervisedProcess {
             drop(inherited);
             result
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(target_os = "windows")]
+        {
+            let windows = launch.windows_command()?;
+            let mut result = Self::spawn_command(
+                &windows.program,
+                &windows.args,
+                shutdown_grace,
+                max_line_bytes,
+                additional_environment_keys,
+                launch
+                    .inherit_runtime_executable
+                    .then_some(windows.program.as_path()),
+                None,
+            );
+            if let Ok(process) = result.as_mut() {
+                process._locked_files = windows.locked_files;
+            }
+            result
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (
                 launch,
@@ -1021,7 +1191,7 @@ impl SupervisedProcess {
                 additional_environment_keys,
             );
             Err(LocalRunnerError::invalid(
-                "verified process launch is supported only on Linux and macOS",
+                "verified process launch is supported only on Linux, macOS, and Windows",
             ))
         }
     }
@@ -1050,6 +1220,9 @@ impl SupervisedProcess {
             "PATHEXT",
             "SystemRoot",
             "WINDIR",
+            "SystemDrive",
+            "ComSpec",
+            "PROCESSOR_ARCHITECTURE",
             "HOME",
             "USERPROFILE",
             "LANG",
@@ -1115,6 +1288,8 @@ impl SupervisedProcess {
             _temporary_executables: Vec::new(),
             #[cfg(target_os = "macos")]
             _named_executable: None,
+            #[cfg(target_os = "windows")]
+            _locked_files: Vec::new(),
         })
     }
 
@@ -1742,9 +1917,16 @@ mod unsupported_verified_stdio_tests {
         // Construct an inert fixture without bypassing production snapshot
         // admission or launching anything on the host operating system.
         let path = std::env::current_exe().expect("test executable path");
+        let file = File::open(&path).expect("open own test executable");
+        #[cfg(target_os = "windows")]
+        let metadata = file.metadata().expect("metadata for own test executable");
         let program = VerifiedProcessArtifact {
             display_path: path.clone(),
-            file: Arc::new(File::open(&path).expect("open own test executable")),
+            file: Arc::new(file),
+            #[cfg(target_os = "windows")]
+            expected_len: metadata.len(),
+            #[cfg(target_os = "windows")]
+            expected_modified: metadata.modified().ok(),
         };
         let launch = VerifiedProcessLaunch::new(program, Vec::new());
         let error = launch

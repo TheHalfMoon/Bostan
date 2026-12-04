@@ -477,7 +477,7 @@ async function run() {
     let events = null;
     let logDiagnostic = null;
     if (run.status !== "succeeded") {
-      const eventResult = await api(base, "GET", `heartbeat-runs/${assignedRun.id}/events?limit=200`, { cookie });
+      const eventResult = await api(base, "GET", `heartbeat-runs/${assignedRun.id}/events?limit=1000`, { cookie });
       events = eventResult.data;
       try {
         const logResult = await api(base, "GET", `heartbeat-runs/${assignedRun.id}/log?limitBytes=65536`, { cookie });
@@ -605,13 +605,13 @@ async function run() {
     const activeNativeRun = await waitFor(async () => {
       const [runResult, eventResult] = await Promise.all([
         api(base, "GET", `heartbeat-runs/${cancelAssignedRun.id}`, { cookie }),
-        api(base, "GET", `heartbeat-runs/${cancelAssignedRun.id}/events?limit=200`, { cookie }),
+        api(base, "GET", `heartbeat-runs/${cancelAssignedRun.id}/events?limit=1000`, { cookie }),
       ]);
       const diagnostic = safeHeartbeatQaEventDiagnostic(eventResult.data);
       if (["succeeded", "failed", "cancelled", "skipped"].includes(runResult.data?.status)) {
         throw new Error("cancellation_task_finished_before_native_session_could_be_cancelled");
       }
-      return runResult.data?.status === "running" && diagnostic.sessionStarted > 0
+      return runResult.data?.status === "running" && diagnostic.sessionStarted > 0 && diagnostic.turnStarted > 0
         ? { done: true, result: { run: runResult.data, events: diagnostic } } : { done: false };
     }, 90_000, "cancellation_task_native_session_start_not_observed");
     const cancelResponse = await api(base, "POST", `heartbeat-runs/${cancelAssignedRun.id}/cancel`, {
@@ -625,11 +625,13 @@ async function run() {
       const result = await api(base, "GET", `heartbeat-runs/${cancelAssignedRun.id}`, { cookie });
       return result.data?.status === "cancelled" ? { done: true, result: result.data } : { done: false };
     }, 60_000, "native_cancellation_settlement_not_persisted");
-    const cancelledEventsResult = await api(base, "GET", `heartbeat-runs/${cancelAssignedRun.id}/events?limit=200`, { cookie });
-    const cancelledEvents = safeHeartbeatQaEventDiagnostic(cancelledEventsResult.data);
-    if (cancelledEvents.sessionStarted < 1 || cancelledEvents.turnCancelled < 1) {
-      throw new Error("native_cancellation_terminal_event_not_persisted");
-    }
+    const cancelledEvents = await waitFor(async () => {
+      const res = await api(base, "GET", `heartbeat-runs/${cancelAssignedRun.id}/events?limit=1000`, { cookie });
+      const diag = safeHeartbeatQaEventDiagnostic(res.data);
+      return diag.sessionStarted >= 1 && diag.turnCancelled >= 1
+        ? { done: true, result: diag }
+        : { done: false };
+    }, 60_000, "native_cancellation_terminal_event_not_persisted");
     await waitFor(async () => {
       const current = processTree(child.pid);
       const survivors = [...current].filter(pid => !processBaselineAfterSecondTask.has(pid));

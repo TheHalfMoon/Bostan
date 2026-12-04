@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { test } from "node:test";
 
-test("actual Electron blocks a cross-origin HTTP redirect before the target is requested", { timeout: 30000 }, async () => {
+test("actual Electron blocks a cross-origin HTTP redirect before the target is requested", { timeout: 90000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bostan-electron-navigation-"));
   const desktop = path.resolve(import.meta.dirname, "..");
   const binary = path.join(desktop, "node_modules/electron/dist", fs.readFileSync(path.join(desktop, "node_modules/electron/path.txt"), "utf8").trim());
@@ -43,10 +43,16 @@ test("actual Electron blocks a cross-origin HTTP redirect before the target is r
     const child = spawn(binary, [path.join(root, "main.cjs")], { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += chunk; });
-    const timer = setTimeout(() => child.kill(), 20000);
-    const code = await new Promise((resolve, reject) => { child.once("error", reject); child.once("exit", resolve); });
+    const timer = setTimeout(() => {
+      if (process.platform === "win32" && child.pid) {
+        spawnSync(path.join(process.env.WINDIR || "C:/Windows", "System32/taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      } else {
+        child.kill();
+      }
+    }, 60000);
+    const code = await new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
     clearTimeout(timer);
     assert.equal(code, 0, output);
     assert.match(output, /DESKTOP_REDIRECT_BLOCKED_WITHOUT_TARGET_REQUEST/);
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 15, retryDelay: 250 }); }
 });

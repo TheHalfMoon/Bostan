@@ -146,4 +146,37 @@ describe("OpenCode runnerd proxy task envelope", () => {
       },
     });
   });
+
+  it("verifies and re-validates a runner-owned Windows PE executable across its launch lifecycle", () => {
+    const root = mkdtempSync(join(tmpdir(), "paperclip-opencode-win32-"));
+    const executable = join(root, "opencode.exe");
+    const bogus = join(root, "not-a-pe.exe");
+    const header = Buffer.alloc(128);
+    header.set([0x4d, 0x5a]);
+    header.writeUInt32LE(64, 60);
+    header.writeUInt32LE(0x00004550, 64);
+    header.writeUInt16LE(0x8664, 68);
+    try {
+      writeFileSync(executable, header);
+      writeFileSync(bogus, Buffer.alloc(128));
+      const binding = trustedOpenCodeLaunchBinding(
+        [TRUSTED_OPENCODE_EXECUTABLE_ARG, executable],
+        "win32",
+      );
+      expect(binding.command).toBe(executable);
+      expect(binding.commandLifecycle).toBeDefined();
+      binding.commandLifecycle!.beforeSpawn();
+      binding.commandLifecycle!.afterSpawn();
+
+      writeFileSync(executable, Buffer.concat([header, Buffer.from("mutated")]));
+      expect(() => binding.commandLifecycle!.afterExit()).toThrow(
+        /runner-owned executable binding is unavailable/,
+      );
+      expect(() =>
+        trustedOpenCodeLaunchBinding([TRUSTED_OPENCODE_EXECUTABLE_ARG, bogus], "win32"),
+      ).toThrow(/runner-owned executable binding is unavailable/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

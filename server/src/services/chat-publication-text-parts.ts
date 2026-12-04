@@ -1,5 +1,7 @@
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { SlackFormatConverter } from "@chat-adapter/slack";
-import { TeamsFormatConverter } from "@chat-adapter/teams";
+import type { TeamsFormatConverter as TeamsFormatConverterType } from "@chat-adapter/teams";
 import {
   convertEmojiPlaceholders,
   parseMarkdown,
@@ -14,7 +16,24 @@ export interface NativePublicationTextPart {
   suffix?: string;
 }
 const slack = new SlackFormatConverter();
-const teams = new TeamsFormatConverter();
+const preloadedTeamsModule = process.env.VITEST
+  ? await import("@chat-adapter/teams")
+  : null;
+let teamsConverter: TeamsFormatConverterType | null = null;
+function getTeamsFormatConverter(): TeamsFormatConverterType {
+  if (!teamsConverter) {
+    const mod =
+      preloadedTeamsModule ??
+      (() => {
+        const entryUrl = import.meta.resolve("@chat-adapter/teams");
+        return createRequire(entryUrl)(
+          fileURLToPath(entryUrl),
+        ) as typeof import("@chat-adapter/teams");
+      })();
+    teamsConverter = new mod.TeamsFormatConverter();
+  }
+  return teamsConverter;
+}
 const MAX_WRAPPER_LENGTH = 292;
 const PREFIX = /^(`{3,256}|~{3,256})([A-Za-z0-9_+.-]{0,32})\n$/;
 const SUFFIX = /^\n(`{3,256}|~{3,256})\n?$/;
@@ -97,7 +116,7 @@ function nativePublicationTextSize(
             "github",
           )
         : convertEmojiPlaceholders(
-            teams.renderPostable({ markdown: text }),
+            getTeamsFormatConverter().renderPostable({ markdown: text }),
             "teams",
           );
   return provider === "slack"

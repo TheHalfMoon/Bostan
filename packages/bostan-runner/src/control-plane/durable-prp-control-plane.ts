@@ -31,6 +31,7 @@ import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import { NativeSessionProtocolIntegrityError } from "../contracts/native-session-backend.js";
+import { validateInstalledRuntimeRoot } from "../live/runner-binary.js";
 import { ACPX_CREDENTIAL_BINDING_ENV, ACPX_CREDENTIAL_NAMES, CLAUDE_ROUTING_ENV_KEYS, createAcpxSidecarHostEnvironment } from "../drivers/acpx/environment.js";
 import { piCredentialNames } from "../drivers/acpx/pi-provider-config.js";
 import { githubCredentialEnvironment } from "../github-credential-environment.js";
@@ -44,6 +45,10 @@ import {
   type DurableRecoveryIdentity,
   type DurableWarmRunTransition,
 } from "./prp-transport-types.js";
+
+function runnerSpawnWorkingDirectory(): string {
+  return validateInstalledRuntimeRoot(process.env) ?? packageRoot;
+}
 
 const protocol = "paperclip.runner";
 export const RUNNER_PRP_PROTOCOL_MIN = 1;
@@ -3400,9 +3405,15 @@ const runnerPlatformEnvironmentKeys = [
   "PATH",
   "HOME",
   "CODEX_HOME",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
   "SystemRoot",
   "WINDIR",
+  "SystemDrive",
+  "ComSpec",
   "PATHEXT",
+  "PROCESSOR_ARCHITECTURE",
   "LANG",
   "LC_ALL",
   "LC_CTYPE",
@@ -3467,6 +3478,8 @@ const runnerExplicitProviderEnvironmentKeys = [
   "PAPERCLIP_ACPX_PROVIDER_RECOVERY_POLICY",
   "PAPERCLIP_PROVIDER_TRACE_PATH",
   "PAPERCLIP_PROVIDER_TRACE_MAX_BYTES",
+  "ELECTRON_RUN_AS_NODE",
+  "OLLAMA_HOST",
 ] as const;
 
 function runnerEnvironment(
@@ -3479,7 +3492,7 @@ function runnerEnvironment(
     PAPERCLIP_RUNNER_BOOTSTRAP_TICKET: ticket,
   };
   for (const key of runnerPlatformEnvironmentKeys) {
-    const value = platformSource[key];
+    const value = key === "PATH" ? (platformSource.PATH ?? platformSource.Path) : platformSource[key];
     if (value !== undefined) environment[key] = value;
   }
   // Provider credentials cross this boundary only when the caller supplies an
@@ -3714,7 +3727,7 @@ export function spawnRunner(options: {
     atomicPrivateWrite(stderrPath, "");
   }
   const child = spawn(command, args, {
-    cwd: packageRoot,
+    cwd: runnerSpawnWorkingDirectory(),
     env: environment,
     detached,
     stdio: diagnosticsDirectory ? "ignore" : "pipe",

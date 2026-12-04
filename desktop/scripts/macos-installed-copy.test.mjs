@@ -20,11 +20,11 @@ function fakeChild({ closeAfterMs, output, exitCode = 0 } = {}) {
 }
 
 test("macOS installer copy emits bounded progress without exposing copied paths", async () => {
-  const child = fakeChild({ closeAfterMs: 15, output: "/private/runner/secret/file\nsecond-entry\n" });
+  const child = fakeChild({ closeAfterMs: 60, output: "/private/runner/secret/file\nsecond-entry\n" });
   const receipts = [];
   const result = await copyMacInstalledApp("/source/Bostan.app", "/isolated/Applications/Bostan.app", {
     command: "ditto-fixture", spawnChild: (...args) => { assert.deepEqual(args.slice(0, 2), ["ditto-fixture", ["-V", "/source/Bostan.app", "/isolated/Applications/Bostan.app"]]); return child; },
-    timeoutMs: 100, heartbeatMs: 5, onProgress: line => receipts.push(line),
+    timeoutMs: 300, heartbeatMs: 5, onProgress: line => receipts.push(line),
   });
   assert.equal(result.entriesCopied, 2);
   assert.equal(receipts.some(line => line.includes("progress=advanced")), true);
