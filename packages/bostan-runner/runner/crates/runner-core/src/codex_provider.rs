@@ -47,6 +47,8 @@ const OPENCODE_PROVIDER_ENVIRONMENT_KEYS: &[&str] = &[
     "PAPERCLIP_RUN_ID",
     "PAPERCLIP_NORMALIZED_SESSION_ID",
     "PAPERCLIP_NATIVE_RUNTIME_CONTEXT_PATH",
+    "ELECTRON_RUN_AS_NODE",
+    "OLLAMA_HOST",
 ];
 const TRUSTED_OPENCODE_EXECUTABLE_ARG: &str = "--paperclip-trusted-opencode-executable";
 const MAX_PROVIDER_STDERR_LINES: usize = 32;
@@ -4680,6 +4682,7 @@ done
             launch.arguments().get(2),
             Some(VerifiedProcessArgument::ExecutableArtifact(_))
         ));
+        drop(launch);
         fs::remove_dir_all(directory).unwrap();
     }
 

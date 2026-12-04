@@ -33,6 +33,7 @@ import {
   executeNativeSession,
   completeTerminatedRemoteNativeSessionCleanup,
   completeTerminatedLocalNativeSessionCleanup,
+  type NativeSessionStartupReceipt,
   type ExecuteNativeSessionOptions,
 } from "./native-session-runtime.js";
 
@@ -267,10 +268,163 @@ describe("executeNativeSession recovery", () => {
       async replayEvents() { return { events: [], highestContiguousSourceSeq: 0 }; },
       async completeRun() {},
     };
+    const startupReceipts: NativeSessionStartupReceipt[] = [];
     await executeNativeSession({ input: executionInput, backend, controlPlane: port,
-      runnerInstanceId: "runner-recovery", controlPlaneInstanceId: "control-recovery" });
+      runnerInstanceId: "runner-recovery", controlPlaneInstanceId: "control-recovery",
+      onStartupDiagnostic: (receipt) => startupReceipts.push(receipt), });
     expect(JSON.parse(startTurn.mock.calls[0]![0].message.text).workspace).toEqual({ cwd: cwd ?? originalWorkspace.cwd });
     expect(executionInput.workspace).toEqual(originalWorkspace);
+    expect(startupReceipts.filter((receipt) => receipt.outcome === "completed").map((receipt) => receipt.phase)).toEqual(
+      expect.arrayContaining(["provider_resolution", "run_admission", "run_identity_assignment", "initial_checkpoint_persistence", "start_turn"]),
+    );
+    expect(startupReceipts.every((receipt) => /^[a-f0-9]{16}$/.test(receipt.correlationId) && receipt.elapsedMs >= 0)).toBe(true);
+  });
+
+  it("records a sanitized failure category at provider resolution", async () => {
+    const receipts: NativeSessionStartupReceipt[] = [];
+    const backend = {
+      async descriptor() { throw new Error("HTTP 403 private prompt and credential text"); },
+      async openSession() { throw new Error("must not open"); },
+    } satisfies NativeSessionBackend;
+    await expect(executeNativeSession({
+      input: preparedInput(),
+      backend,
+      controlPlane: {} as ControlPlanePort,
+      runnerInstanceId: "runner-diagnostic",
+      controlPlaneInstanceId: "control-diagnostic",
+      onStartupDiagnostic: (receipt) => receipts.push(receipt),
+    })).rejects.toThrow("HTTP 403");
+    expect(receipts).toHaveLength(2);
+    expect(receipts[0]).toMatchObject({ phase: "provider_resolution", outcome: "started" });
+    expect(receipts[1]).toMatchObject({ phase: "provider_resolution", outcome: "failed", failureClass: "permission_denied" });
+    expect(JSON.stringify(receipts)).not.toMatch(/private prompt|credential text/);
+  });
+
+  it("attributes launch-intent admission errors to their own phase", async () => {
+    const receipts: NativeSessionStartupReceipt[] = [];
+    const failure = Object.assign(new Error("database busy"), { code: "SQLITE_BUSY" });
+    const backend: NativeSessionBackend = {
+      async descriptor() {
+        return {
+          kind: "mock", name: "diagnostic-fixture", version: "1",
+          capabilities: { resume: true, typedEvents: true, steering: false, interruption: true, structuredResult: true },
+          runtimeContextCapabilities: { instructions: "native", skills: "native", mcp: "native" },
+        };
+      },
+      async openSession() { throw new Error("must not open before launch intent"); },
+    };
+    await expect(executeNativeSession({
+      input: preparedInput(),
+      backend,
+      controlPlane: {} as ControlPlanePort,
+      runnerInstanceId: "runner-diagnostic",
+      controlPlaneInstanceId: "control-diagnostic",
+      onSessionAdmission: async () => { throw failure; },
+      onStartupDiagnostic: (receipt) => receipts.push(receipt),
+    })).rejects.toBe(failure);
+    expect(receipts.at(-1)).toMatchObject({
+      phase: "run_intent_admission",
+      outcome: "failed",
+      failureClass: "storage_failure",
+    });
+  });
+
+  it.each([
+    { label: "timeout", error: new Error("native session bootstrap timed out"), failureClass: "timeout" },
+    { label: "process exit", error: new Error("provider_process_exited exitCode=7 signal=null"), failureClass: "process_exit" },
+    { label: "protocol error", error: new Error("OpenCode API returned HTTP 502"), failureClass: "protocol_error" },
+    { label: "storage failure", error: Object.assign(new Error("write failed"), { code: "EIO" }), failureClass: "storage_failure" },
+    { label: "permission denial", error: Object.assign(new Error("access denied"), { code: "EACCES" }), failureClass: "permission_denied" },
+    { label: "resource exhaustion", error: Object.assign(new Error("allocation failed"), { code: "ENOMEM" }), failureClass: "resource_exhaustion" },
+  ])("classifies provider-session bootstrap failure: $label", async ({ error, failureClass }) => {
+    const receipts: NativeSessionStartupReceipt[] = [];
+    const backend: NativeSessionBackend = {
+      async descriptor() {
+        return {
+          kind: "mock", name: "diagnostic-fixture", version: "1",
+          capabilities: { resume: true, typedEvents: true, steering: false, interruption: true, structuredResult: true },
+          runtimeContextCapabilities: { instructions: "native", skills: "native", mcp: "native" },
+        };
+      },
+      async openSession() { throw error; },
+    };
+    await expect(executeNativeSession({
+      input: preparedInput(),
+      backend,
+      controlPlane: {} as ControlPlanePort,
+      runnerInstanceId: "runner-diagnostic",
+      controlPlaneInstanceId: "control-diagnostic",
+      onStartupDiagnostic: (receipt) => receipts.push(receipt),
+    })).rejects.toBe(error);
+    expect(receipts.at(-1)).toMatchObject({
+      phase: "provider_session_opening",
+      outcome: "failed",
+      failureClass,
+      cancelled: false,
+    });
+    expect(JSON.stringify(receipts)).not.toContain(error.message);
+  });
+
+  it("records initial checkpoint persistence failure and closes the owned session before dispatch", async () => {
+    const receipts: NativeSessionStartupReceipt[] = [];
+    const failure = Object.assign(new Error("synthetic private checkpoint detail"), { code: "EIO" });
+    const snapshot: PersistedNativeSession = {
+      backendKind: "mock", sessionId: "driver-recovery", identity, providerSessionId: "provider-recovery",
+      cursor: null, activeTurnId: null, semanticResult: null, terminal: null,
+      terminalTurns: [], pendingRuntimeRequests: [], lineage: [],
+    };
+    const close = vi.fn<NativeSession["close"]>(async () => {});
+    const startTurn = vi.fn<NativeSession["startTurn"]>(async () => ({ turnId: "unexpected-turn" }));
+    const session: NativeSession = {
+      identity: () => identity,
+      async capabilities() { return { resume: false, typedEvents: true, steering: false, interruption: true }; },
+      async *events() {},
+      startTurn,
+      async result() { return null; },
+      async snapshot() { return snapshot; },
+      close,
+    };
+    const backend: NativeSessionBackend = {
+      async descriptor() {
+        return { kind: "mock", name: "checkpoint-failure", version: "1", capabilities: await session.capabilities() };
+      },
+      async openSession() { return session; },
+    };
+    const openRun = vi.fn<ControlPlanePort["openRun"]>(async () => {});
+    const checkpointSession = vi.fn<NonNullable<ControlPlanePort["checkpointSession"]>>(async () => { throw failure; });
+    const completeRun = vi.fn<ControlPlanePort["completeRun"]>(async () => {});
+    const onSession = vi.fn<(current: NativeSession | null) => void>();
+
+    await expect(executeNativeSession({
+      input,
+      backend,
+      controlPlane: {
+        openRun,
+        checkpointSession,
+        async appendEvent() { throw new Error("unexpected event"); },
+        async replayEvents() { return { events: [], highestContiguousSourceSeq: 0 }; },
+        completeRun,
+      },
+      runnerInstanceId: "runner-diagnostic",
+      controlPlaneInstanceId: "control-diagnostic",
+      keepSessionOpen: true,
+      onSession,
+      onStartupDiagnostic: (receipt) => receipts.push(receipt),
+    })).rejects.toBe(failure);
+
+    expect(openRun).toHaveBeenCalledOnce();
+    expect(checkpointSession).toHaveBeenCalledOnce();
+    expect(checkpointSession.mock.calls[0]?.[0]).toEqual(snapshot);
+    expect(receipts.slice(-2)).toMatchObject([
+      { phase: "initial_checkpoint_persistence", outcome: "started" },
+      { phase: "initial_checkpoint_persistence", outcome: "failed", failureClass: "storage_failure", cancelled: false },
+    ]);
+    expect(receipts.some(({ phase }) => phase === "start_turn")).toBe(false);
+    expect(JSON.stringify(receipts)).not.toContain(failure.message);
+    expect(onSession.mock.calls).toEqual([[session], [null]]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(startTurn).not.toHaveBeenCalled();
+    expect(completeRun).not.toHaveBeenCalled();
   });
 
   it.each([

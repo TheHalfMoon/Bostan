@@ -35,6 +35,7 @@ import type { PrpEvent } from "../../protocol/replay-contract.js";
 import {
   OpenCodeServerDriver,
   openCodeServerDriverInternals,
+  resolvePinnedOpenCodeCommand,
 } from "./opencode-server-driver.js";
 
 const roots: string[] = [];
@@ -389,11 +390,13 @@ describe("OpenCodeServerDriver", () => {
         return json(true);
       throw new Error(`unexpected OpenCode boundary request ${method} ${url}`);
     };
+    const lifecycleDiagnostics: string[] = [];
     const driver = new OpenCodeServerDriver({
       model: "openrouter/deepseek/deepseek-v4-flash-0731",
       runtimeDirectory: root,
       command: fixture,
       runnerInstanceId: profile.sourceInstanceId,
+      onDiagnostic: (message) => lifecycleDiagnostics.push(message),
       fetch: fetcher,
       environment: {
         PATH: process.env.PATH,
@@ -441,6 +444,21 @@ describe("OpenCodeServerDriver", () => {
     await session.close({ reason: "boundary-golden-test" });
 
     expect(submittedQuestionReply).toEqual({ answers: [["Lossless"]] });
+    const lifecycle = lifecycleDiagnostics
+      .filter((message) => message.startsWith("BOSTAN_NATIVE_PROVIDER_LIFECYCLE "))
+      .map((message) => JSON.parse(message.slice("BOSTAN_NATIVE_PROVIDER_LIFECYCLE ".length)) as { phase: string; outcome: string });
+    expect(lifecycle.map((receipt) => `${receipt.phase}:${receipt.outcome}`)).toEqual(expect.arrayContaining([
+      "provider_process_readiness:started",
+      "provider_process_readiness:completed",
+      "provider_session_opening:started",
+      "provider_session_opening:completed",
+      "provider_session_created:started",
+      "provider_session_created:completed",
+      "first_inference_request:started",
+      "first_inference_request:completed",
+      "first_inference_response:started",
+      "first_inference_response:completed",
+    ]));
     expect(
       events.every(
         (event) =>
@@ -2014,6 +2032,69 @@ describe("OpenCodeServerDriver", () => {
     },
   );
 
+  it("configures native Ollama over loopback and rejects remote provider targets", () => {
+    const { localOllamaOpenAiBaseUrl, localOllamaProviderSettings } = openCodeServerDriverInternals;
+    const baseURL = localOllamaOpenAiBaseUrl("http://127.0.0.1:11434");
+    expect(localOllamaProviderSettings(baseURL)).toEqual({
+      npm: "@ai-sdk/openai-compatible",
+      name: "Ollama (local)",
+      options: { baseURL: "http://127.0.0.1:11434/v1" },
+    });
+    for (const endpoint of ["https://provider.example", "http://192.0.2.10:11434", "http://127.0.0.1:11435"]) {
+      expect(() => localOllamaOpenAiBaseUrl(endpoint)).toThrow(
+        "Native Ollama provider requires a local loopback endpoint",
+      );
+    }
+  });
+
+  it("emits bounded lifecycle receipts without provider errors or prompt content", () => {
+    const { reportOpenCodeLifecycle, classifyOpenCodeFailure } = openCodeServerDriverInternals;
+    const diagnostics: string[] = [];
+    reportOpenCodeLifecycle(
+      { onDiagnostic: (message) => diagnostics.push(message) },
+      "0123456789abcdef",
+      "provider_process_readiness",
+      "failed",
+      Date.now() - 8,
+      new Error("HTTP 403 private prompt text Authorization: Bearer secret-value"),
+    );
+    expect(diagnostics).toHaveLength(1);
+    const prefix = "BOSTAN_NATIVE_PROVIDER_LIFECYCLE ";
+    expect(diagnostics[0]?.startsWith(prefix)).toBe(true);
+    const receipt = JSON.parse(diagnostics[0]!.slice(prefix.length)) as Record<string, unknown>;
+    expect(receipt).toMatchObject({
+      schema: "bostan.native-provider-lifecycle.v1",
+      phase: "provider_process_readiness",
+      outcome: "failed",
+      correlationId: "0123456789abcdef",
+      failureClass: "permission_denied",
+      cancellationState: "not_observed",
+    });
+    expect(receipt.elapsedMs).toEqual(expect.any(Number));
+    expect(diagnostics[0]).not.toMatch(/private prompt|Authorization|secret-value/);
+    expect(classifyOpenCodeFailure(new Error("request timed out"))).toBe("timeout");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("disk write failed"), { code: "EIO" }))).toBe("storage_failure");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("write failed"), { code: "ENOSPC" }))).toBe("storage_failure");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("allocation failed"), { code: "ENOMEM" }))).toBe("resource_exhaustion");
+    expect(classifyOpenCodeFailure(new Error("HTTP 502 bad gateway"))).toBe("protocol_error");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("denied"), { code: "EACCES" }))).toBe("permission_denied");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("provider exited"), { code: "ECONNRESET" }))).toBe("process_exit");
+    expect(classifyOpenCodeFailure(Object.assign(new Error("operation aborted"), { name: "AbortError" }))).toBe("cancelled");
+    reportOpenCodeLifecycle(
+      { onDiagnostic: (message) => diagnostics.push(message) },
+      "0123456789abcdef",
+      "provider_process_readiness",
+      "failed",
+      Date.now() - 3,
+      new Error("provider_process_exited exitCode=7 signal=SIGTERM"),
+    );
+    expect(JSON.parse(diagnostics[1]!.slice(prefix.length))).toMatchObject({
+      failureClass: "process_exit",
+      exitCode: 7,
+      processSignal: "SIGTERM",
+    });
+  });
+
   it.skipIf(process.platform === "win32")("allows the selected workspace alias and its canonical path while denying other directories", async () => {
     await chmod(fixture, 0o755);
     const root = await mkdtemp(join(tmpdir(), "paperclip-opencode-workspace-alias-"));
@@ -2793,4 +2874,82 @@ describe("OpenCodeServerDriver", () => {
     expect(error).toContain("Gateway rejected [REDACTED]");
     expect(error).not.toContain(key);
   });
+
+  it("opens and cleans up read-only skills and short-path aliases under deep runtime roots", async () => {
+    const baseRoot = await realpath(await mkdtemp(join(tmpdir(), "paperclip-opencode-deep-")));
+    const deepRuntimeRoot = join(
+      baseRoot,
+      "instances",
+      "desktop",
+      "runtime",
+      "paperclip-runner",
+      "sessions",
+      "a".repeat(64),
+      "b".repeat(64),
+      "opencode",
+    );
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), "paperclip-opencode-ws-")));
+    const skillRoot = join(baseRoot, "skill");
+    const instructionRoot = join(baseRoot, "instructions");
+    roots.push(baseRoot, workspace);
+    await Promise.all([
+      mkdir(deepRuntimeRoot, { recursive: true }),
+      mkdir(join(skillRoot, "references"), { recursive: true }),
+      mkdir(instructionRoot, { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(join(skillRoot, "SKILL.md"), "# Assigned\nRead references/support.md\n"),
+      writeFile(join(skillRoot, "references", "support.md"), "skill support\n"),
+      writeFile(join(instructionRoot, "AGENTS.md"), "Read instructions.\n"),
+    ]);
+    const command = process.platform === "win32" ? resolvePinnedOpenCodeCommand() : fixture;
+    if (process.platform !== "win32") await chmod(fixture, 0o755);
+    const beforeAliases = new Set(
+      (await readdir(tmpdir())).filter((entry) => entry.startsWith("boc-")),
+    );
+    const driver = new OpenCodeServerDriver({
+      model: "ollama/qwen2.5-coder:1.5b",
+      runtimeDirectory: deepRuntimeRoot,
+      command,
+      runtimeContext: runtimeContext(skillRoot, instructionRoot),
+      environment: {
+        PATH: process.env.PATH,
+        ...(process.platform === "win32"
+          ? {
+              PATHEXT: process.env.PATHEXT,
+              SystemRoot: process.env.SystemRoot,
+              WINDIR: process.env.WINDIR,
+              SystemDrive: process.env.SystemDrive,
+              ComSpec: process.env.ComSpec,
+              OLLAMA_HOST: "http://127.0.0.1:11434",
+            }
+          : {}),
+      },
+    });
+    let session: Awaited<ReturnType<typeof driver.openSession>> | null = null;
+    try {
+      session = await driver.openSession({
+        runId: "run-deep-root",
+        normalizedSessionId: "session-00000000-0000-4000-8000-000000000001_00000000-0000-4000-8000-000000000002",
+        workingDirectory: workspace,
+      });
+      const sessionDir = join(
+        deepRuntimeRoot,
+        "session-00000000-0000-4000-8000-000000000001_00000000-0000-4000-8000-000000000002",
+      );
+      const activeEntries = await readdir(sessionDir);
+      expect(activeEntries.some((entry) => entry.startsWith("home-"))).toBe(true);
+      await session.close();
+      session = null;
+      const entriesAfterClose = await readdir(sessionDir);
+      expect(entriesAfterClose.some((entry) => entry.startsWith("home-"))).toBe(false);
+      expect(entriesAfterClose).toContain("data");
+      const newAliases = (await readdir(tmpdir())).filter(
+        (entry) => entry.startsWith("boc-") && !beforeAliases.has(entry),
+      );
+      expect(newAliases).toEqual([]);
+    } finally {
+      await session?.close().catch(() => undefined);
+    }
+  }, 60_000);
 });

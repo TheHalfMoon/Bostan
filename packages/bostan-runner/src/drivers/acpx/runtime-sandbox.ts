@@ -13,6 +13,7 @@ import {
   type Stats,
 } from "node:fs";
 import {
+  chmod,
   lstat,
   mkdir,
   open,
@@ -653,7 +654,11 @@ async function ensurePrivateDirectory(
     }
     // Apply permissions to the inode that was opened without following links.
     // A directory-entry swap can therefore never redirect chmod to its target.
-    await handle.chmod(PRIVATE_DIRECTORY_MODE);
+    if (process.platform === "win32") {
+      await chmod(directory, PRIVATE_DIRECTORY_MODE);
+    } else {
+      await handle.chmod(PRIVATE_DIRECTORY_MODE);
+    }
     physical = await realpath(directory);
     const verifiedEntry = await lstat(directory);
     if (!sameFile(verifiedEntry, opened)) {

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const realSetTimeout = globalThis.setTimeout;
 import { eq, sql } from "drizzle-orm";
 import { adapterAuthSessions, applyPendingMigrations, companies, createDb, environmentLeases, environments, type Db } from "@bostan/db";
 import { installDatabaseWorkSignals } from "../../../packages/db/src/work-signals.js";
@@ -115,7 +117,19 @@ describe.skipIf(!support.supported)("durable login cleanup", () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
   });
   async function settle(ms = 30_000) {
-    await vi.advanceTimersByTimeAsync(ms);
+    const yieldRealIo = () => new Promise<void>(resolve => realSetTimeout(resolve, 15));
+    const deadline = Date.now() + ms;
+    const firstStep = Math.min(250, Math.max(0, deadline - Date.now()));
+    if (firstStep > 0) {
+      await vi.advanceTimersByTimeAsync(firstStep);
+      await yieldRealIo();
+    }
+    while (Date.now() < deadline) {
+      const step = Math.min(5_000, deadline - Date.now());
+      if (step <= 0) break;
+      await vi.advanceTimersByTimeAsync(step);
+      await yieldRealIo();
+    }
     await vi.waitFor(() => expect(idleWorkSnapshot().active).toBe(0), { timeout: 5000 });
     await vi.advanceTimersByTimeAsync(1);
     await vi.waitFor(() => expect(idleWorkSnapshot().active).toBe(0), { timeout: 5000 });

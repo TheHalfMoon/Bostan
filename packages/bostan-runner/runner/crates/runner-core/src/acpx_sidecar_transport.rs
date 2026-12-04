@@ -239,6 +239,7 @@ impl AcpxSidecarTransport {
             "no_proxy",
             "all_proxy",
             "RUST_BACKTRACE",
+            "ELECTRON_RUN_AS_NODE",
             "PAPERCLIP_NATIVE_MCP_NAME",
             "PAPERCLIP_NATIVE_MCP_URL",
             // The qualified sidecar configures the runner-owned gateway. Keep

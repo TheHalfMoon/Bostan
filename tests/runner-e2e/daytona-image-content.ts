@@ -65,6 +65,7 @@ export const DAYTONA_IMAGE_INPUT_PATHS = [
   "packages/bostan-runner/test/fixtures/copilot-profile-v55-identity.json",
   "packages/bostan-runner/test/fixtures/copilot-profile-v57-identity.json",
   "packages/bostan-runner/test/fixtures/copilot-profile-v58-identity.json",
+  "packages/bostan-runner/test/fixtures/copilot-profile-v59-identity.json",
   "packages/bostan-runner/scripts/materialize-cursor-distribution.mjs",
   "packages/bostan-runner/scripts/cursor-runtime-patch.mjs",
   "packages/bostan-runner/scripts/build-verified-provider-entrypoints.mjs",

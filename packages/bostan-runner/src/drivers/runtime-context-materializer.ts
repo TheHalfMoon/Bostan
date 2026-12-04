@@ -98,6 +98,37 @@ function portableRuntimeNameKey(runtimeName: string): string {
     .toLowerCase();
 }
 
+async function chmodOpenedDirectory(
+  root: string,
+  rootHandle: Awaited<ReturnType<typeof open>>,
+  mode: number,
+): Promise<void> {
+  if (process.platform !== "win32") {
+    await rootHandle.chmod(mode);
+    return;
+  }
+  const opened = await rootHandle.stat({ bigint: true });
+  const before = await lstat(root, { bigint: true });
+  if (
+    before.isSymbolicLink() ||
+    !before.isDirectory() ||
+    before.dev !== opened.dev ||
+    before.ino !== opened.ino
+  ) {
+    throw new Error("runtime context directory changed during permission update");
+  }
+  await chmod(root, mode);
+  const after = await lstat(root, { bigint: true });
+  if (
+    after.isSymbolicLink() ||
+    !after.isDirectory() ||
+    after.dev !== opened.dev ||
+    after.ino !== opened.ino
+  ) {
+    throw new Error("runtime context directory changed during permission update");
+  }
+}
+
 async function protectStagedTree(root: string): Promise<void> {
   const rootHandle = await open(
     root,
@@ -133,7 +164,7 @@ async function protectStagedTree(root: string): Promise<void> {
     // Seal directories only after their descendants. Traversal needs execute
     // permission, but provider processes must not be able to rewrite assigned
     // skills after the immutable snapshot has been published.
-    await rootHandle.chmod(0o555);
+    await chmodOpenedDirectory(root, rootHandle, 0o555);
   } finally {
     await rootHandle.close();
   }
@@ -153,7 +184,7 @@ async function unprotectMaterializedTree(root: string): Promise<void> {
     }
     // Restore directory mutation before descending so every child can be
     // unlinked. Handles plus O_NOFOLLOW keep cleanup inside the sealed tree.
-    await rootHandle.chmod(0o700);
+    await chmodOpenedDirectory(root, rootHandle, 0o700);
     for (const entry of await readdir(root, { withFileTypes: true })) {
       const child = join(root, entry.name);
       if (entry.isDirectory()) {

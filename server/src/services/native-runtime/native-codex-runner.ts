@@ -174,6 +174,9 @@ function executableName(): string {
 export function resolvePaperclipRunnerBinary(
   configuredPath = process.env.PAPERCLIP_RUNNER_BINARY,
 ): string {
+  // A desktop installation owns its native daemon. Never use a developer
+  // checkout or a configured executable when resolving this bundled runtime.
+  if (process.env.BOSTAN_DESKTOP_PACKAGED === "1") return defaultCapabilityRunnerdBinary();
   if (configuredPath && !isAbsolute(configuredPath)) {
     throw new Error("PAPERCLIP_RUNNER_BINARY must be an absolute path");
   }

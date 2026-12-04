@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { nativeSystemInstructions } from "./backends/runtime-context.js";
 
 import type {
@@ -198,6 +198,8 @@ export interface ExecuteNativeSessionOptions {
   getFreshSessionHandoff?: () => Promise<string | null>;
   /** Durable launch intent, after cleanup admission and before provider calls. */
   onSessionAdmission?: () => Promise<void>;
+  /** Sanitized lifecycle receipts; observers must never affect execution. */
+  onStartupDiagnostic?: (receipt: NativeSessionStartupReceipt) => void;
   input: NativeExecutionInput;
   backend: NativeSessionBackend;
   controlPlane: ControlPlanePort;
@@ -278,6 +280,17 @@ export interface ExecuteNativeSessionOptions {
     turnId: string | null;
     event: PrpEvent;
   }) => PrpStructuredRunResult | null;
+}
+
+export interface NativeSessionStartupReceipt {
+  phase: "provider_resolution" | "provider_session_opening" | "run_intent_admission" |
+    "run_admission" | "run_identity_assignment" | "initial_checkpoint_persistence" | "start_turn";
+  outcome: "started" | "completed" | "failed";
+  elapsedMs: number;
+  correlationId: string;
+  cancelled: boolean;
+  failureClass?: "timeout" | "process_exit" | "protocol_error" | "storage_failure" |
+    "permission_denied" | "resource_exhaustion" | "cancelled" | "unknown";
 }
 
 function isTurnTerminal(event: PrpEvent): boolean {
@@ -1916,6 +1929,41 @@ function checkpointedResultlessDispositionFallback(input: {
   };
 }
 
+function classifyNativeStartupFailure(
+  error: unknown,
+): NativeSessionStartupReceipt["failureClass"] {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  const messages: string[] = [];
+  const codes: string[] = [];
+  for (let depth = 0; depth < 4 && current !== null; depth += 1) {
+    if (typeof current === "object") {
+      if (seen.has(current)) break;
+      seen.add(current);
+      const record = current as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+      if (record.name === "AbortError" || record.name === "CanceledError") return "cancelled";
+      if (typeof record.code === "string") codes.push(record.code.slice(0, 64));
+      if (typeof record.message === "string") messages.push(record.message.slice(0, 512));
+      current = record.cause;
+    } else {
+      messages.push(String(current).slice(0, 512));
+      break;
+    }
+  }
+  if (codes.some((code) => ["ENOMEM", "ERR_OUT_OF_MEMORY"].includes(code)) ||
+      messages.some((message) => /out of memory|allocation failed|not enough memory/i.test(message))) return "resource_exhaustion";
+  if (codes.some((code) => ["EACCES", "EPERM"].includes(code)) ||
+      messages.some((message) => /permission denied|access is denied|unauthorized|forbidden|HTTP 40[13]/i.test(message))) return "permission_denied";
+  if (codes.some((code) => ["ENOSPC", "EIO", "SQLITE_BUSY", "SQLITE_FULL"].includes(code)) ||
+      messages.some((message) => /database|postgres|sqlite|checkpoint|storage|disk full/i.test(message))) return "storage_failure";
+  if (codes.some((code) => ["ETIMEDOUT", "ERR_TIMEOUT"].includes(code)) ||
+      messages.some((message) => /timed? ?out|timeout/i.test(message))) return "timeout";
+  if (codes.some((code) => ["ECONNRESET", "ECONNREFUSED", "EPIPE"].includes(code)) ||
+      messages.some((message) => /provider_process_exited|process exited|exit code/i.test(message))) return "process_exit";
+  if (messages.some((message) => /HTTP [45]\d\d|protocol|invalid response|unexpected response/i.test(message))) return "protocol_error";
+  return "unknown";
+}
+
 /**
  * Package-owned normalized session loop. Paperclip supplies persistence and
  * authority through ControlPlanePort; provider/session behavior stays here.
@@ -1924,7 +1972,46 @@ export async function executeNativeSession(
   options: ExecuteNativeSessionOptions,
 ): Promise<NativeSessionExecutionResult> {
   const input = parseNativeExecutionInput(options.input);
-  const descriptor = await options.backend.descriptor();
+  const startupCorrelationId = createHash("sha256")
+    .update(input.binding.runId)
+    .digest("hex")
+    .slice(0, 16);
+  const observeStartup = async <T>(
+    phase: NativeSessionStartupReceipt["phase"],
+    operation: () => Promise<T>,
+  ): Promise<T> => {
+    const startedAt = Date.now();
+    const report = (
+      outcome: NativeSessionStartupReceipt["outcome"],
+      failureClass?: NativeSessionStartupReceipt["failureClass"],
+    ) => {
+      try {
+        options.onStartupDiagnostic?.({
+          phase,
+          outcome,
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+          correlationId: startupCorrelationId,
+          cancelled: failureClass === "cancelled",
+          ...(failureClass ? { failureClass } : {}),
+        });
+      } catch {
+        // Observability cannot change session admission or execution.
+      }
+    };
+    report("started");
+    try {
+      const result = await operation();
+      report("completed");
+      return result;
+    } catch (error) {
+      report(
+        "failed",
+        options.signal?.aborted ? "cancelled" : classifyNativeStartupFailure(error),
+      );
+      throw error;
+    }
+  };
+  const descriptor = await observeStartup("provider_resolution", () => options.backend.descriptor());
   const cleanupDomain = JSON.stringify([
     input.binding.companyId,
     descriptor.kind,
@@ -2030,7 +2117,9 @@ export async function executeNativeSession(
     // usable. Keep its terminal fingerprint so replay cannot execute it twice.
     persistedSession = { ...persistedSession, terminal: null };
   }
-  await options.onSessionAdmission?.();
+  await observeStartup("run_intent_admission", async () => {
+    await options.onSessionAdmission?.();
+  });
   if (options.existingSession) {
     if (options.existingSession.attachRun === undefined) {
       throw new Error("native_session_multi_run_unavailable");
@@ -2169,28 +2258,30 @@ export async function executeNativeSession(
       identity,
       workingDirectory: input.workspace.cwd ?? undefined,
     };
-    session = await runAbortableOperationWithin({
-      timeoutMs: bootstrapTimeoutMs,
-      timeoutMessage: `native session bootstrap timed out after ${bootstrapTimeoutMs}ms`,
-      operation: (signal) =>
-        options.backend.openSession({
-          ...bootstrapInput,
-          signal,
-        }),
-      onLateResolution: (lateSession) =>
-        disposeUnadmittedSession(
-          lateSession,
-          "native session bootstrap timed out",
-          cleanupDomain,
-        ),
-    });
+    session = await observeStartup("provider_session_opening", () =>
+      runAbortableOperationWithin({
+        timeoutMs: bootstrapTimeoutMs,
+        timeoutMessage: `native session bootstrap timed out after ${bootstrapTimeoutMs}ms`,
+        operation: (signal) =>
+          options.backend.openSession({
+            ...bootstrapInput,
+            signal,
+          }),
+        onLateResolution: (lateSession) =>
+          disposeUnadmittedSession(
+            lateSession,
+            "native session bootstrap timed out",
+            cleanupDomain,
+          ),
+      }),
+    );
   }
   try {
-    await options.controlPlane.openRun({
+    await observeStartup("run_admission", () => options.controlPlane.openRun({
       identity,
       backendKind: descriptor.kind,
       sourceInstanceId: options.runnerInstanceId,
-    });
+    }));
   } catch (error) {
     if (session) {
       // Attachment and recovery both establish provider-side authority before
@@ -2205,7 +2296,9 @@ export async function executeNativeSession(
     }
     throw error;
   }
-  sessionOriginRunnerInstances.set(session, options.runnerInstanceId);
+  await observeStartup("run_identity_assignment", async () => {
+    sessionOriginRunnerInstances.set(session!, options.runnerInstanceId);
+  });
   let sessionClosePromise: Promise<void> | null = null;
   let sessionQuarantined = false;
   const quarantineSession = (reason: string) => {
@@ -2355,7 +2448,7 @@ export async function executeNativeSession(
       // history to adopt an accepted continuation if its checkpoint was lost.
       await persistCheckpoint(snapshot, signal);
       signal.throwIfAborted();
-      await session.startTurn(restartContinuation());
+      await observeStartup("start_turn", () => session.startTurn(restartContinuation()));
       await checkpoint(signal);
       return true;
     };
@@ -2389,7 +2482,9 @@ export async function executeNativeSession(
     // emit the same provider terminal again instead of reconstructing a closed
     // session with no event to finalize.
     if (!adoptedProviderTerminal) {
-      await persistCheckpoint(recoveredSnapshot);
+      await observeStartup("initial_checkpoint_persistence", () =>
+        persistCheckpoint(recoveredSnapshot),
+      );
     }
 
     const governedTerminal = governedWait ? governedReplay.find(event =>
@@ -2561,7 +2656,7 @@ export async function executeNativeSession(
           await checkpoint();
         } else if (shouldStartFreshTurn && recovered && checkpointedInterruption) {
           restartContinuationStarted = true;
-          await session.startTurn(restartContinuation());
+          await observeStartup("start_turn", () => session.startTurn(restartContinuation()));
           await checkpoint();
         } else if (shouldStartFreshTurn) {
           let modelEnvelope = recovered
@@ -2604,13 +2699,13 @@ export async function executeNativeSession(
           if ("workspace" in modelEnvelope && modelEnvelope.workspace && recoveredSnapshot.workingDirectory) {
             modelEnvelope.workspace.cwd = recoveredSnapshot.workingDirectory;
           }
-          await session.startTurn({
+          await observeStartup("start_turn", () => session.startTurn({
             message: { role: "user", text: JSON.stringify(modelEnvelope) },
             ...(recovered && modelEnvelope.schema === "paperclip.native-continuation.v1"
               ? { continuation: true as const } : {}),
             requestedCollaborationMode:
               "executionMode" in input ? input.executionMode : "default",
-          });
+          }));
           await checkpoint();
         }
       } catch (error) {

@@ -92,7 +92,12 @@ import {
   prepareIsolatedCodexHome,
   releaseMaterializedNativeRuntimeSkills,
 } from "../drivers/runtime-context-materializer.js";
-import { resolvePackagedRunnerBinary } from "./runner-binary.js";
+import {
+  resolveInstalledDesktopCliArtifact,
+  resolveInstalledDesktopRunnerBinary,
+  resolvePackagedRunnerBinary,
+  type InstalledDesktopCliArtifact,
+} from "./runner-binary.js";
 import { RUNNERD_CANONICAL_ITEM } from "../drivers/codex/codex-driver-values.js";
 
 // URL directory conversion preserves a trailing separator while path-derived
@@ -2981,12 +2986,11 @@ async function settleRetainedRunnerdSessionOwned(
   throw maintenanceDenied();
 }
 
-type BuildOwnedCliArtifact =
-  "acpx-runtime-sidecar.cjs" | "opencode-app-server-proxy.cjs";
-
 function buildOwnedCliArtifactCandidates(
-  artifact: BuildOwnedCliArtifact,
+  artifact: InstalledDesktopCliArtifact,
 ): readonly string[] {
+  const installed = resolveInstalledDesktopCliArtifact(artifact);
+  if (installed) return [installed];
   return [
     fileURLToPath(new URL(`../cli/${artifact}`, import.meta.url)),
     resolve(packageRoot, "dist", "cli", artifact),
@@ -2994,7 +2998,7 @@ function buildOwnedCliArtifactCandidates(
 }
 
 function resolveBuildOwnedCliArtifact(
-  artifact: BuildOwnedCliArtifact,
+  artifact: InstalledDesktopCliArtifact,
   candidates: readonly string[] = buildOwnedCliArtifactCandidates(artifact),
 ): string {
   const resolved = candidates.find((candidate) => existsSync(candidate));
@@ -3305,7 +3309,7 @@ function createCapabilityRunnerdProviderEnvironmentBase(input: {
     const sidecarPath =
       input.acpxSidecarPath ??
       input.options.acpxSidecarPath ??
-      resolve(packageRoot, "dist", "cli", "acpx-runtime-sidecar.cjs");
+      resolveBuildOwnedCliArtifact("acpx-runtime-sidecar.cjs");
     const providerPackageAuthority = acpxProviderPackageAuthority(
       sidecarPath, packageRoot, input.options.acpxAgent,
     );
@@ -3315,6 +3319,11 @@ function createCapabilityRunnerdProviderEnvironmentBase(input: {
     const credentialBinding = createAcpxCredentialBinding(
       input.options.environment, input.options.acpxAgent ?? "codex", input.identity.normalizedSessionId,
     );
+    const electronRunAsNode =
+      process.env.ELECTRON_RUN_AS_NODE === "1" ||
+      input.options.environment?.ELECTRON_RUN_AS_NODE === "1"
+        ? { ELECTRON_RUN_AS_NODE: "1" }
+        : {};
     return {
       ...(assignedGateway ? {
         PAPERCLIP_NATIVE_MCP_TOKEN: assignedGateway.token,
@@ -3323,6 +3332,7 @@ function createCapabilityRunnerdProviderEnvironmentBase(input: {
         input.options.environment,
         input.options.acpxAgent ?? "codex",
       ).env,
+      ...electronRunAsNode,
       ...(credentialBinding === undefined ? {} : { [ACPX_CREDENTIAL_BINDING_ENV]: credentialBinding }),
       ...(input.options.acpxAgent === "grok" && input.options.environment?.PAPERCLIP_ACPX_GROK_AUTH_JSON_SECRET
         ? { PAPERCLIP_ACPX_GROK_AUTH_JSON_SECRET: input.options.environment.PAPERCLIP_ACPX_GROK_AUTH_JSON_SECRET } : {}),
@@ -3402,7 +3412,12 @@ const OPEN_CODE_RUNNER_ENVIRONMENT_KEYS = new Set([
   "SystemRoot",
   "PATHEXT",
   "WINDIR",
+  "SystemDrive",
+  "ComSpec",
+  "PROCESSOR_ARCHITECTURE",
   "RUST_BACKTRACE",
+  "ELECTRON_RUN_AS_NODE",
+  "OLLAMA_HOST",
   "OPENROUTER_API_KEY",
   "PAPERCLIP_NATIVE_MCP_NAME",
   "PAPERCLIP_NATIVE_MCP_URL",
@@ -3413,6 +3428,9 @@ function createSanitizedOpenCodeRunnerEnvironment(
   source: NodeJS.ProcessEnv | undefined,
 ): NodeJS.ProcessEnv {
   const candidate = { ...process.env, ...source };
+  if (candidate.PATH === undefined && typeof candidate.Path === "string") {
+    candidate.PATH = candidate.Path;
+  }
   for (const key of ["PAPERCLIP_AGENT_KEY_ID", "PAPERCLIP_AGENT_PUBLIC_KEY", "PAPERCLIP_AGENT_PRIVATE_KEY"]) {
     delete candidate[key];
     if (source?.[key] !== undefined) candidate[key] = source[key];
@@ -7164,6 +7182,8 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
 }
 
 export function defaultCapabilityRunnerdBinary(platform = process.platform, architecture = process.arch): string {
+  const installed = resolveInstalledDesktopRunnerBinary(process.env, platform, architecture);
+  if (installed) return installed;
   // Standalone builds use dist/live; the server vendors that compiled tree
   // directly under vendor/paperclip-runner. Resolve beside our own live module.
   const outputRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));

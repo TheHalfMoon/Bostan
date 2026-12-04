@@ -6,21 +6,26 @@ import { accessSync, constants, readFileSync, realpathSync, statSync } from "nod
 import { createRequire } from "node:module";
 import {
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
   rm,
+  rmdir,
+  symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
-import { constants as osConstants } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { Agent as HttpAgent, createServer as createHttpServer, request as requestHttp, type IncomingMessage } from "node:http";
 import { Agent as HttpsAgent, request as requestHttps } from "node:https";
 import { getCACertificates } from "node:tls";
 import { pipeline } from "node:stream/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { parseOpenCodeReasoningMode, type OpenCodeReasoningMode } from "./reasoning-mode.js";
 import { annotateOmittedProviderText, parseOpenCodeSseFrames } from "./sse-frames.js";
@@ -85,7 +90,11 @@ import {
   type OpenCodeMcpBridge,
 } from "./mcp-bridge.js";
 import { nativeMcpLaunchBinding } from "../native-mcp.js";
-import { materializeNativeRuntimeSkills } from "../runtime-context-materializer.js";
+import {
+  materializeNativeRuntimeSkills,
+  releaseMaterializedNativeRuntimeSkills,
+} from "../runtime-context-materializer.js";
+import { validateInstalledRuntimeRoot } from "../../live/runner-binary.js";
 
 export const OPENCODE_SERVER_DRIVER_KIND = "opencode_server" as const;
 export const QUALIFIED_OPENCODE_VERSION = "1.18.34" as const;
@@ -94,7 +103,7 @@ export const QUALIFIED_OPENCODE_MODEL =
 
 /** Resolve a declared, pinned native dependency without PATH or install fallback. */
 export function resolvePinnedOpenCodeCommand(
-  issuer: string | URL = import.meta.url,
+  issuer?: string | URL,
   target: { platform?: string; architecture?: string } = {},
 ): string {
   try {
@@ -104,12 +113,28 @@ export function resolvePinnedOpenCodeCommand(
       "linux-x64": ["opencode-linux-x64-baseline"],
       "darwin-arm64": ["opencode-darwin-arm64"],
       "darwin-x64": ["opencode-darwin-x64-baseline"],
+      "win32-x64": ["opencode-windows-x64-baseline", "opencode-windows-x64"],
     };
     const candidates = packageNames[`${platform}-${architecture}`];
     if (!candidates) {
       throw new Error("OpenCode native target is not qualified");
     }
-    const manifestPath = realpathSync(createRequire(issuer).resolve("opencode-ai/package.json"));
+    const installedRoot = issuer === undefined ? validateInstalledRuntimeRoot(process.env) : null;
+    const canonicalInstalledRoot = installedRoot !== null ? realpathSync(installedRoot) : null;
+    const assertInsideInstalledRoot = (target: string): void => {
+      if (canonicalInstalledRoot === null) return;
+      const rel = relative(canonicalInstalledRoot, target);
+      if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new Error("OpenCode package escapes the installed Bostan runtime root");
+      }
+    };
+    const effectiveIssuer =
+      issuer ??
+      (canonicalInstalledRoot
+        ? pathToFileURL(resolve(canonicalInstalledRoot, "package.json")).href
+        : import.meta.url);
+    const manifestPath = realpathSync(createRequire(effectiveIssuer).resolve("opencode-ai/package.json"));
+    assertInsideInstalledRoot(manifestPath);
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     if (manifest.name !== "opencode-ai" || manifest.version !== QUALIFIED_OPENCODE_VERSION) {
       throw new Error(`OpenCode package version mismatch: expected opencode-ai@${QUALIFIED_OPENCODE_VERSION}`);
@@ -128,6 +153,7 @@ export function resolvePinnedOpenCodeCommand(
         }
         throw error;
       }
+      assertInsideInstalledRoot(platformManifest);
       const metadata = JSON.parse(readFileSync(platformManifest, "utf8"));
       if (metadata.name !== name || metadata.version !== QUALIFIED_OPENCODE_VERSION
         || !Array.isArray(metadata.os) || !metadata.os.includes(platform)
@@ -135,7 +161,7 @@ export function resolvePinnedOpenCodeCommand(
         throw new Error("OpenCode installed platform artifact identity mismatch");
       }
       const root = dirname(platformManifest);
-      const executable = realpathSync(resolve(root, "bin/opencode"));
+      const executable = realpathSync(resolve(root, "bin", platform === "win32" ? "opencode.exe" : "opencode"));
       const inside = relative(root, executable);
       if (!inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
         throw new Error("OpenCode executable escapes its qualified platform package");
@@ -143,7 +169,8 @@ export function resolvePinnedOpenCodeCommand(
       if (!statSync(executable).isFile()) {
         throw new Error("OpenCode executable is not a regular file");
       }
-      accessSync(executable, constants.X_OK);
+      // Windows' native package ships an .exe; X_OK is equivalent to F_OK there.
+      if (platform !== "win32") accessSync(executable, constants.X_OK);
       return executable;
     }
     throw new Error("OpenCode qualified platform dependency is missing");
@@ -179,7 +206,7 @@ export interface OpenCodeServerDriverOptions {
   command?: string;
   /** Inherited runner-owned executable descriptor duplicated into the child. */
   commandFd?: number;
-  /** Runner-owned executable path lifecycle used only by the macOS proxy. */
+  /** Runner-owned executable path lifecycle used by the macOS and Windows proxies. */
   commandLifecycle?: {
     beforeSpawn(): void;
     afterSpawn(): void;
@@ -363,6 +390,7 @@ export class OpenCodeServerDriver implements HarnessDriver {
     snapshot: PersistedHarnessSession | null,
   ): Promise<HarnessSession> {
     const cwd = validateWorkspace(input.workingDirectory);
+    const correlationId = createHash("sha256").update(input.runId).digest("hex").slice(0, 16);
     const root = sessionRoot(
       this.#options.runtimeDirectory,
       input.normalizedSessionId,
@@ -379,7 +407,12 @@ export class OpenCodeServerDriver implements HarnessDriver {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       let session: OpenCodeHarnessSession | null = null;
       let runtime: OpenCodeRuntime | null = null;
+      const readinessStartedAt = Date.now();
+      let sessionOpenStartedAt = 0;
+      let sessionCreationStartedAt = 0;
+      let sessionOpenCompleted = false;
       try {
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_process_readiness", "started", readinessStartedAt);
         runtime = await startRuntime({
           options: this.#options,
           root,
@@ -391,7 +424,10 @@ export class OpenCodeServerDriver implements HarnessDriver {
             return session.dispatchTool(call);
           },
         });
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_process_readiness", "completed", readinessStartedAt);
         const fetcher = this.#options.fetch ?? globalThis.fetch;
+        sessionOpenStartedAt = Date.now();
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_opening", "started", sessionOpenStartedAt);
         let providerSessionId =
           snapshot?.providerSessionId ?? snapshot?.driverSessionId ?? null;
         if (providerSessionId !== null) {
@@ -411,6 +447,10 @@ export class OpenCodeServerDriver implements HarnessDriver {
           if (!providerSessionId)
             throw new Error("OpenCode session creation omitted its id");
         }
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_opening", "completed", sessionOpenStartedAt);
+        sessionOpenCompleted = true;
+        sessionCreationStartedAt = Date.now();
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_created", "started", sessionCreationStartedAt);
         session = new OpenCodeHarnessSession({
           runtime,
           fetcher,
@@ -433,12 +473,21 @@ export class OpenCodeServerDriver implements HarnessDriver {
             CODEX_SKILLLESS_BASE_INSTRUCTIONS,
           dynamicToolHandler: this.#options.dynamicToolHandler,
           completionFeedback: this.#options.completionFeedback,
+          onDiagnostic: this.#options.onDiagnostic,
           snapshot,
           now: this.#options.now ?? (() => new Date()),
         });
         session.startEventPump();
+        reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_created", "completed", sessionCreationStartedAt);
         return session;
       } catch (error) {
+        if (runtime === null) {
+          reportOpenCodeLifecycle(this.#options, correlationId, "provider_process_readiness", "failed", readinessStartedAt, error, input.signal?.aborted ?? false);
+        } else if (!sessionOpenCompleted) {
+          reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_opening", "failed", sessionOpenStartedAt || readinessStartedAt, error, input.signal?.aborted ?? false);
+        } else {
+          reportOpenCodeLifecycle(this.#options, correlationId, "provider_session_created", "failed", sessionCreationStartedAt || readinessStartedAt, error, input.signal?.aborted ?? false);
+        }
         lastError = error;
         await runtime?.close({ finalizeTrace: false });
         if (attempt === 3 || !retryableOpenCodeStartupError(error)) {
@@ -524,6 +573,12 @@ class OpenCodeHarnessSession implements HarnessSession {
   #lastNonTerminalToolSourceSeq = 0;
   #usage: Record<string, unknown> | null = null;
   readonly #conversationMode: "task" | "prepared";
+  readonly #correlationId: string;
+  readonly #onDiagnostic?: (message: string) => void;
+  #firstInferenceResponseRecorded = false;
+  #firstInferenceRequestStartedAt = 0;
+  #firstInferenceTurnId: string | null = null;
+  #firstInferenceResponseStartedAt = 0;
   #sendFullContext: boolean;
   #closed = false;
   #completionSettlement: Promise<void> | null = null;
@@ -543,12 +598,15 @@ class OpenCodeHarnessSession implements HarnessSession {
     systemInstructions: string;
     dynamicToolHandler?: DynamicToolHandler;
     completionFeedback?: OpenCodeCompletionFeedback;
+    onDiagnostic?: (message: string) => void;
     snapshot: PersistedHarnessSession | null;
     now: () => Date;
   }) {
     this.#runtime = input.runtime;
     this.#fetch = input.fetcher;
     this.#runId = input.runId;
+    this.#correlationId = createHash("sha256").update(input.runId).digest("hex").slice(0, 16);
+    this.#onDiagnostic = input.onDiagnostic;
     this.#sourceSequence = 0;
     this.#normalizedSessionId = input.normalizedSessionId;
     this.#providerSessionId = input.providerSessionId;
@@ -665,6 +723,8 @@ class OpenCodeHarnessSession implements HarnessSession {
       throw new Error("Per-turn OpenCode reasoning is supported only for OpenRouter models");
     }
     const turnId = `turn-${randomBytes(12).toString("hex")}`;
+    const isFirstInferenceTurn = this.#firstInferenceTurnId === null;
+    if (isFirstInferenceTurn) this.#firstInferenceTurnId = turnId;
     this.#streamingParts.clear();
     this.#activeTurnId = turnId;
     this.#emit("turn.submitted", {
@@ -684,11 +744,23 @@ class OpenCodeHarnessSession implements HarnessSession {
           message: input.message.text,
         })
       : input.message.text;
-    await api(
-      this.#fetch,
-      this.#runtime,
-      `/session/${encodeURIComponent(this.#providerSessionId)}/prompt_async`,
-      {
+    const inferenceRequestStartedAt = Date.now();
+    if (isFirstInferenceTurn && this.#firstInferenceRequestStartedAt === 0) {
+      this.#firstInferenceRequestStartedAt = inferenceRequestStartedAt;
+    }
+    const lifecycleOptions: Pick<OpenCodeServerDriverOptions, "onDiagnostic"> = {
+      onDiagnostic: this.#onDiagnostic,
+    };
+    if (isFirstInferenceTurn) {
+      reportOpenCodeLifecycle(lifecycleOptions, this.#correlationId, "first_inference_request", "started", inferenceRequestStartedAt);
+      this.#startFirstInferenceResponseObservation();
+    }
+    try {
+      await api(
+        this.#fetch,
+        this.#runtime,
+        `/session/${encodeURIComponent(this.#providerSessionId)}/prompt_async`,
+        {
         method: "POST",
         body: JSON.stringify({
           // OpenCode 1.18's PromptPayload carries the provider and model at the
@@ -710,8 +782,18 @@ class OpenCodeHarnessSession implements HarnessSession {
           system: this.#systemInstructions,
           parts: [{ type: "text", text: prompt }],
         }),
-      },
-    );
+        },
+      );
+      if (isFirstInferenceTurn) {
+        reportOpenCodeLifecycle(lifecycleOptions, this.#correlationId, "first_inference_request", "completed", inferenceRequestStartedAt);
+      }
+    } catch (error) {
+      if (isFirstInferenceTurn) {
+        reportOpenCodeLifecycle(lifecycleOptions, this.#correlationId, "first_inference_request", "failed", inferenceRequestStartedAt, error, this.#abort.signal.aborted);
+        this.#finishFirstInferenceResponse(error, this.#abort.signal.aborted);
+      }
+      throw error;
+    }
     this.#sendFullContext = false;
     return { turnId };
   }
@@ -729,6 +811,35 @@ class OpenCodeHarnessSession implements HarnessSession {
       this.#runtime,
       `/session/${encodeURIComponent(this.#providerSessionId)}/abort`,
       { method: "POST" },
+    );
+  }
+
+  #startFirstInferenceResponseObservation(): void {
+    if (this.#firstInferenceResponseStartedAt !== 0) return;
+    this.#firstInferenceResponseStartedAt = Date.now();
+    reportOpenCodeLifecycle(
+      { onDiagnostic: this.#onDiagnostic },
+      this.#correlationId,
+      "first_inference_response",
+      "started",
+      this.#firstInferenceResponseStartedAt,
+    );
+  }
+
+  #finishFirstInferenceResponse(error?: unknown, cancelled = false): void {
+    if (
+      this.#firstInferenceResponseRecorded ||
+      this.#firstInferenceResponseStartedAt === 0
+    ) return;
+    this.#firstInferenceResponseRecorded = true;
+    reportOpenCodeLifecycle(
+      { onDiagnostic: this.#onDiagnostic },
+      this.#correlationId,
+      "first_inference_response",
+      error === undefined ? "completed" : "failed",
+      this.#firstInferenceResponseStartedAt,
+      error,
+      cancelled,
     );
   }
 
@@ -972,6 +1083,10 @@ class OpenCodeHarnessSession implements HarnessSession {
     // closing the provider or the event stream, rather than reject after acceptance.
     await this.#completionSettlement;
     if (this.#closed) return;
+    this.#finishFirstInferenceResponse(
+      new Error("OpenCode session closed before the first inference response."),
+      true,
+    );
     this.#closed = true;
     this.#abort.abort();
     // Settle whatever is still pending, including a request whose turn
@@ -1488,6 +1603,13 @@ class OpenCodeHarnessSession implements HarnessSession {
   #failActiveTurnOnStreamLoss(failure: OpenCodeEventStreamFailure): void {
     const turnId = this.#activeTurnId;
     if (!turnId || this.#terminalTurns.has(turnId)) return;
+    if (turnId === this.#firstInferenceTurnId) {
+      this.#finishFirstInferenceResponse(
+        new Error(failure.kind === "server_exited"
+          ? "OpenCode provider process exited before an inference response."
+          : "OpenCode event stream failed before an inference response."),
+      );
+    }
     this.#settlePendingRuntimeRequestsForTurn(turnId);
     this.#emit(
       "turn.failed",
@@ -1680,7 +1802,14 @@ class OpenCodeHarnessSession implements HarnessSession {
         this.#streamingParts.set(text(part.id), part);
       }
       const role = this.#messageRoles.get(messageId);
-      if (role === "assistant") this.#emitAssistantPart(part, owningTurnId);
+      if (role === "assistant") {
+        if (
+          owningTurnId === this.#firstInferenceTurnId &&
+          this.#firstInferenceResponseStartedAt > 0 &&
+          isInferenceResponsePart(part)
+        ) this.#finishFirstInferenceResponse();
+        this.#emitAssistantPart(part, owningTurnId);
+      }
       else if (role === undefined) {
         const pending = this.#pendingMessageParts.get(messageId) ?? [];
         // Text deltas are cumulative by this point. Keep the newest snapshot
@@ -1715,8 +1844,14 @@ class OpenCodeHarnessSession implements HarnessSession {
         const pending = this.#pendingMessageParts.get(messageId) ?? [];
         this.#pendingMessageParts.delete(messageId);
         if (role === "assistant")
-          for (const part of pending)
+          for (const part of pending) {
+            if (
+              owningTurnId === this.#firstInferenceTurnId &&
+              this.#firstInferenceResponseStartedAt > 0 &&
+              isInferenceResponsePart(part)
+            ) this.#finishFirstInferenceResponse();
             this.#emitAssistantPart(part, owningTurnId);
+          }
       }
       const tokens = record(info.tokens);
       if (
@@ -1754,6 +1889,11 @@ class OpenCodeHarnessSession implements HarnessSession {
           text(record(properties.status).type) === "idle")) &&
       turnId
     ) {
+      if (turnId === this.#firstInferenceTurnId && !this.#firstInferenceResponseRecorded) {
+        this.#finishFirstInferenceResponse(
+          new Error("OpenCode protocol completed the first turn without an assistant response."),
+        );
+      }
       const fingerprint = canonicalJson({
         status: "completed",
         semanticResult: this.#resultFingerprint,
@@ -1796,6 +1936,9 @@ class OpenCodeHarnessSession implements HarnessSession {
         // Settle any request this turn never answered before the terminal
         // event, so a consumer that stops reading at that terminal event
         // still observes the settlement.
+        if (turnId === this.#firstInferenceTurnId) {
+          this.#finishFirstInferenceResponse(new Error("OpenCode cancelled the first inference turn."), true);
+        }
         this.#settlePendingRuntimeRequestsForTurn(turnId);
         this.#emit(
           "turn.cancelled",
@@ -1829,6 +1972,11 @@ class OpenCodeHarnessSession implements HarnessSession {
       // Settle any request this turn never answered before the terminal
       // event, so a consumer that stops reading at that terminal event still
       // observes the settlement.
+      if (turnId === this.#firstInferenceTurnId) {
+        this.#finishFirstInferenceResponse(
+          properties.error ?? new Error("OpenCode session failed before an inference response."),
+        );
+      }
       this.#settlePendingRuntimeRequestsForTurn(turnId);
       this.#emit(
         "turn.failed",
@@ -2266,41 +2414,111 @@ async function startRuntime(input: {
     arguments: unknown;
   }) => Promise<unknown>;
 }): Promise<OpenCodeRuntime> {
+  const [modelProvider, ...modelIdParts] = input.options.model.split("/");
+  const providerModelId = modelIdParts.join("/");
+  const ollamaBaseUrl = modelProvider === "ollama"
+    ? localOllamaOpenAiBaseUrl(input.options.environment?.OLLAMA_HOST)
+    : null;
   const port = await reservePort();
   const password = randomBytes(32).toString("base64url");
   const username = "paperclip";
   const authHeader = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
-  const configHome = join(input.root, "config");
-  const dataHome = join(input.root, "data");
-  const cacheHome = join(input.root, "cache");
-  await Promise.all([
-    mkdir(join(configHome, "opencode"), { recursive: true, mode: 0o700 }),
-    mkdir(dataHome, { recursive: true, mode: 0o700 }),
-    mkdir(cacheHome, { recursive: true, mode: 0o700 }),
-  ]);
-  // HOME contains a read-only skill snapshot, whose destination must be fresh.
-  // Keep OpenCode's XDG data stable for provider-session recovery while giving
-  // every launch (including retries and recovery) a new isolated HOME.
-  const isolatedHome = await mkdtemp(join(input.root, "home-"));
-  await chmod(isolatedHome, 0o700);
+  let aliasParent: string | null = null;
+  let aliasRoot: string | null = null;
+  let effectiveRoot = input.root;
+  const cleanupAlias = async () => {
+    const target = aliasRoot;
+    const parent = aliasParent;
+    aliasRoot = null;
+    aliasParent = null;
+    if (target) {
+      await rmdir(target)
+        .catch(() => unlink(target))
+        .catch(() => undefined);
+    }
+    const targetGone = target
+      ? await lstat(target).then(
+          () => false,
+          (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+        )
+      : true;
+    if (parent && targetGone) {
+      await rmdir(parent).catch(() => undefined);
+    }
+  };
+  if (globalThis.process.platform === "win32" && input.root.length > 120) {
+    try {
+      const canonicalInputRoot = await realpath(input.root);
+      aliasParent = await mkdtemp(join(tmpdir(), "boc-"));
+      await chmod(aliasParent, 0o700);
+      const parentStat = await lstat(aliasParent);
+      if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
+        throw new Error("OpenCode short-path alias parent is unsafe");
+      }
+      aliasRoot = join(aliasParent, "r");
+      await symlink(canonicalInputRoot, aliasRoot, "junction");
+      if ((await realpath(aliasRoot)) !== canonicalInputRoot) {
+        throw new Error("OpenCode short-path alias target mismatch");
+      }
+      if (aliasRoot.length < canonicalInputRoot.length) {
+        effectiveRoot = aliasRoot;
+      } else {
+        await cleanupAlias();
+      }
+    } catch (error) {
+      await cleanupAlias();
+      throw error;
+    }
+  }
+  const configHome = join(effectiveRoot, "config");
+  const dataHome = join(effectiveRoot, "data");
+  const cacheHome = join(effectiveRoot, "cache");
+  const tempHome = join(effectiveRoot, "tmp");
+  let isolatedHome = "";
+  const cleanupIsolatedHome = async () => {
+    if (!isolatedHome) return;
+    await releaseMaterializedNativeRuntimeSkills(
+      join(isolatedHome, ".claude", "skills"),
+    ).catch(() => undefined);
+    await rm(isolatedHome, { recursive: true, force: true }).catch(
+      () => undefined,
+    );
+  };
   try {
+    await Promise.all([
+      mkdir(join(configHome, "opencode"), { recursive: true, mode: 0o700 }),
+      mkdir(dataHome, { recursive: true, mode: 0o700 }),
+      mkdir(cacheHome, { recursive: true, mode: 0o700 }),
+      ...(globalThis.process.platform === "win32"
+        ? [mkdir(tempHome, { recursive: true, mode: 0o700 })]
+        : []),
+    ]);
+    // HOME contains a read-only skill snapshot, whose destination must be fresh.
+    // Keep OpenCode's XDG data stable for provider-session recovery while giving
+    // every launch (including retries and recovery) a new isolated HOME.
+    isolatedHome = await mkdtemp(join(effectiveRoot, "home-"));
+    await chmod(isolatedHome, 0o700);
     await materializeNativeRuntimeSkills(
       input.options.runtimeContext ?? null,
       join(isolatedHome, ".claude", "skills"),
     );
   } catch (error) {
-    await rm(isolatedHome, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    await cleanupIsolatedHome();
+    if (globalThis.process.platform === "win32") {
+      await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+    }
+    await cleanupAlias();
     throw error;
   }
   const bridge = await startOpenCodeMcpBridge({
     tools: input.options.dynamicTools,
     handler: input.dispatch,
   }).catch(async (error) => {
-    await rm(isolatedHome, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    await cleanupIsolatedHome();
+    if (globalThis.process.platform === "win32") {
+      await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+    }
+    await cleanupAlias();
     throw error;
   });
   const assignedMcp = nativeMcpLaunchBinding(
@@ -2325,17 +2543,29 @@ async function startRuntime(input: {
   // macOS). Permit the assigned workspace under either spelling; operations
   // within it still obey the selected allow/ask/deny permission mode.
   const externalDirectories: Record<string, string> = { "*": "deny" };
-  for (const root of new Set([input.cwd, await realpath(input.cwd)])) {
-    externalDirectories[root] = "allow";
-    externalDirectories[`${root}/**`] = "allow";
+  try {
+    for (const root of new Set([input.cwd, await realpath(input.cwd)])) {
+      externalDirectories[root] = "allow";
+      externalDirectories[`${root}/**`] = "allow";
+    }
+  } catch (error) {
+    await bridge.close().catch(() => {});
+    await cleanupIsolatedHome();
+    if (globalThis.process.platform === "win32") {
+      await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+    }
+    await cleanupAlias();
+    throw error;
   }
   if (instructionRoot) externalDirectories[`${instructionRoot}/**`] = "allow";
-  const [modelProvider, ...modelIdParts] = input.options.model.split("/");
-  const providerModelId = modelIdParts.join("/");
   const providerProxy = modelProvider === "paperclip" && input.options.environment?.PAPERCLIP_AI_PROVIDER_URL
     ? await startOpenCodeProviderProxy(input.options.environment.PAPERCLIP_AI_PROVIDER_URL, input.options.environment.PAPERCLIP_AI_PROVIDER_KEY ?? "", providerModelId, input.options.environment).catch(async error => {
         await bridge.close().catch(() => {});
-        await rm(isolatedHome, { recursive: true, force: true }).catch(() => {});
+        await cleanupIsolatedHome();
+        if (globalThis.process.platform === "win32") {
+          await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+        }
+        await cleanupAlias();
         throw error;
       })
     : null;
@@ -2370,6 +2600,9 @@ async function startRuntime(input: {
       // provider instead of silently falling back or rejecting a newer model.
       provider: {
         [modelProvider!]: {
+          ...(ollamaBaseUrl ? {
+            ...localOllamaProviderSettings(ollamaBaseUrl),
+          } : {}),
           ...(modelProvider === "openrouter" ? { options: { headers: OPENROUTER_ATTRIBUTION_HEADERS } } : {}),
           ...(providerProxy ? {
             npm: "@ai-sdk/openai-compatible",
@@ -2445,7 +2678,29 @@ async function startRuntime(input: {
         OPENCODE_DISABLE_DEFAULT_PLUGINS: "true",
         OPENCODE_SERVER_USERNAME: username,
         OPENCODE_SERVER_PASSWORD: password,
-        ...(providerProxy ? { NO_PROXY: [input.options.environment?.no_proxy ?? input.options.environment?.NO_PROXY, "127.0.0.1", "localhost"].filter(Boolean).join(",") } : {}),
+        ...(globalThis.process.platform === "win32"
+          ? {
+              USERPROFILE: isolatedHome,
+              APPDATA: configHome,
+              LOCALAPPDATA: dataHome,
+              TEMP: tempHome,
+              TMP: tempHome,
+              TMPDIR: tempHome,
+              ...(ollamaBaseUrl ? { OLLAMA_HOST: new URL(ollamaBaseUrl).origin } : {}),
+            }
+          : {}),
+        ...(providerProxy || ollamaBaseUrl
+          ? (() => {
+              const noProxy = [
+                input.options.environment?.no_proxy ?? input.options.environment?.NO_PROXY,
+                "127.0.0.1",
+                "localhost",
+              ]
+                .filter(Boolean)
+                .join(",");
+              return { NO_PROXY: noProxy, no_proxy: noProxy };
+            })()
+          : {}),
       },
     );
     const isolateProcessGroup = input.options.isolateProcessGroup ?? true;
@@ -2568,9 +2823,11 @@ async function startRuntime(input: {
         await rm(join(configHome, "opencode", "opencode.json"), {
           force: true,
         }).catch(() => undefined);
-        await rm(isolatedHome, { recursive: true, force: true }).catch(
-          () => undefined,
-        );
+        await cleanupIsolatedHome();
+        if (globalThis.process.platform === "win32") {
+          await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+        }
+        await cleanupAlias();
         if (closeInput.finalizeTrace !== false) {
           await input.trace?.finish({ reason: closeInput.reason ?? null });
         }
@@ -2585,9 +2842,11 @@ async function startRuntime(input: {
     await rm(join(configHome, "opencode", "opencode.json"), {
       force: true,
     }).catch(() => undefined);
-    await rm(isolatedHome, { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    await cleanupIsolatedHome();
+    if (globalThis.process.platform === "win32") {
+      await rm(tempHome, { recursive: true, force: true }).catch(() => undefined);
+    }
+    await cleanupAlias();
     throw error;
   }
 }
@@ -2825,6 +3084,82 @@ function retryableOpenCodeStartupError(error: unknown): boolean {
   );
 }
 
+type OpenCodeLifecyclePhase =
+  | "provider_process_readiness"
+  | "provider_session_opening"
+  | "provider_session_created"
+  | "first_inference_request"
+  | "first_inference_response";
+
+function isInferenceResponsePart(part: Record<string, unknown>): boolean {
+  const type = typeof part.type === "string" ? part.type : "";
+  if (type === "text" || type === "reasoning") {
+    return typeof part.text === "string" && part.text.length > 0;
+  }
+  return type === "tool" || type === "tool-call" || type === "tool_call";
+}
+
+function reportOpenCodeLifecycle(
+  options: Pick<OpenCodeServerDriverOptions, "onDiagnostic">,
+  correlationId: string,
+  phase: OpenCodeLifecyclePhase,
+  outcome: "started" | "completed" | "failed",
+  startedAt: number,
+  error?: unknown,
+  cancelled = false,
+): void {
+  const failureClass = cancelled ? "cancelled" : error === undefined ? undefined : classifyOpenCodeFailure(error);
+  const errorText = error === undefined ? "" : String(error).slice(0, 2_048);
+  const exitCodeMatch = /exitCode=(null|-?\d{1,3})\b/.exec(errorText);
+  const signalMatch = /signal=(null|SIG[A-Z0-9]{1,12})\b/.exec(errorText);
+  const receipt = {
+    schema: "bostan.native-provider-lifecycle.v1",
+    phase,
+    outcome,
+    elapsedMs: Math.max(0, Date.now() - startedAt),
+    correlationId,
+    cancellationState: cancelled || failureClass === "cancelled" ? "cancelled" : "not_observed",
+    ...(exitCodeMatch ? { exitCode: exitCodeMatch[1] === "null" ? null : Number(exitCodeMatch[1]) } : {}),
+    ...(signalMatch ? { processSignal: signalMatch[1] } : {}),
+    ...(failureClass ? { failureClass } : {}),
+  };
+  try {
+    options.onDiagnostic?.(`BOSTAN_NATIVE_PROVIDER_LIFECYCLE ${JSON.stringify(receipt)}`);
+  } catch {
+    // Diagnostics must not alter provider startup or inference.
+  }
+}
+
+function classifyOpenCodeFailure(error: unknown): string {
+  const chain = [error];
+  const seen = new Set<object>();
+  for (let index = 0; index < chain.length && index < 4; index += 1) {
+    const current = chain[index];
+    if (current && typeof current === "object") {
+      if (seen.has(current)) break;
+      seen.add(current);
+      const cause = (current as { cause?: unknown }).cause;
+      if (cause !== undefined) chain.push(cause);
+    }
+  }
+  const values = chain.map((value) => {
+    if (typeof value === "string") return value.slice(0, 512);
+    if (value && typeof value === "object") {
+      const record = value as { name?: unknown; code?: unknown; message?: unknown };
+      return `${String(record.name ?? "")} ${String(record.code ?? "")} ${String(record.message ?? "")}`.slice(0, 512);
+    }
+    return String(value).slice(0, 512);
+  });
+  if (values.some((value) => /AbortError|CanceledError|ABORT_ERR/i.test(value))) return "cancelled";
+  if (values.some((value) => /ENOMEM|out of memory|allocation failed/i.test(value))) return "resource_exhaustion";
+  if (values.some((value) => /EACCES|EPERM|permission denied|access is denied|unauthorized|forbidden|HTTP 40[13]/i.test(value))) return "permission_denied";
+  if (values.some((value) => /ETIMEDOUT|timeout|timed out/i.test(value))) return "timeout";
+  if (values.some((value) => /ECONNREFUSED|ECONNRESET|EPIPE|provider[_ ]process[_ ]exited|process exited|exitCode=/i.test(value))) return "process_exit";
+  if (values.some((value) => /HTTP [45]\d\d|protocol|invalid response|event stream|SSE/i.test(value))) return "protocol_error";
+  if (values.some((value) => /ENOSPC|database|postgres|sqlite|checkpoint|storage|EIO/i.test(value))) return "storage_failure";
+  return "unknown";
+}
+
 async function waitForHealth(
   baseUrl: string,
   authHeader: string,
@@ -2833,7 +3168,7 @@ async function waitForHealth(
   diagnostics: () => string,
   trace: ProviderTraceFileSink | null,
 ): Promise<unknown> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + (globalThis.process.platform === "win32" ? 30_000 : 10_000);
   while (Date.now() < deadline) {
     if (process.exitCode !== null || process.signalCode !== null) {
       const detail = redact(diagnostics());
@@ -2937,12 +3272,41 @@ function sanitizedEnvironment(
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "OPENROUTER_API_KEY",
+    ...(globalThis.process.platform === "win32"
+      ? ["SystemRoot", "WINDIR", "SystemDrive", "ComSpec", "PATHEXT", "PROCESSOR_ARCHITECTURE"]
+      : []),
   ];
   const result: NodeJS.ProcessEnv = {};
   const candidate = source ?? process.env;
-  for (const key of allowed)
-    if (candidate[key] !== undefined) result[key] = candidate[key];
+  for (const key of allowed) {
+    const value = key === "PATH" ? (candidate.PATH ?? candidate.Path) : candidate[key];
+    if (value !== undefined) result[key] = value;
+  }
   return { ...result, ...githubCredentialEnvironment(source ?? {}), ...overrides };
+}
+
+function localOllamaOpenAiBaseUrl(value: string | undefined): string {
+  const endpoint = value ?? "http://127.0.0.1:11434";
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new Error("Native Ollama provider requires a local loopback endpoint");
+  }
+  if (parsed.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(parsed.hostname)
+    || parsed.port !== "11434" || parsed.pathname !== "/" || parsed.search || parsed.hash
+    || parsed.username || parsed.password) {
+    throw new Error("Native Ollama provider requires a local loopback endpoint");
+  }
+  return `${parsed.origin}/v1`;
+}
+
+function localOllamaProviderSettings(baseURL: string) {
+  return {
+    npm: "@ai-sdk/openai-compatible",
+    name: "Ollama (local)",
+    options: { baseURL },
+  };
 }
 
 function sanitizedEnvironmentKeys(): string[] {
@@ -3114,7 +3478,14 @@ async function openCodeEventStreamFailure(
   return { kind: "stream_error" };
 }
 
-export const openCodeServerDriverInternals = { parseSse, openCodeEventStreamFailure };
+export const openCodeServerDriverInternals = {
+  parseSse,
+  openCodeEventStreamFailure,
+  localOllamaOpenAiBaseUrl,
+  localOllamaProviderSettings,
+  reportOpenCodeLifecycle,
+  classifyOpenCodeFailure,
+};
 
 class AsyncQueue<T> implements AsyncIterable<T> {
   #items: T[] = [];

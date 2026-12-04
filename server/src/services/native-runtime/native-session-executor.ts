@@ -755,7 +755,11 @@ const NATIVE_PROVIDER_HOST_ENV_KEYS = [
   "XDG_CACHE_HOME",
   "XDG_DATA_HOME",
   "SystemRoot",
+  "WINDIR",
+  "SystemDrive",
+  "ComSpec",
   "PATHEXT",
+  "OLLAMA_HOST",
 ] as const;
 
 async function measureNativeRunnerSpan<T>(
@@ -790,14 +794,22 @@ export function buildNativeProviderEnvironment(
   host: NodeJS.ProcessEnv = process.env,
   assignedWorkspaceCwd?: string,
 ): NodeJS.ProcessEnv {
-  const inherited = Object.fromEntries(
-    NATIVE_PROVIDER_HOST_ENV_KEYS.flatMap((key) => {
-      const value = host[key];
-      return typeof value === "string" && value.length > 0
-        ? [[key, value]]
-        : [];
-    }),
-  );
+  const inherited: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(
+      NATIVE_PROVIDER_HOST_ENV_KEYS.flatMap((key) => {
+        const value = host[key];
+        return typeof value === "string" && value.length > 0
+          ? [[key, value]]
+          : [];
+      }),
+    ),
+    ...(host.BOSTAN_DESKTOP_PACKAGED === "1" && host.ELECTRON_RUN_AS_NODE === "1"
+      ? { ELECTRON_RUN_AS_NODE: "1" }
+      : {}),
+  };
+  if (!inherited.PATH && typeof host.Path === "string" && host.Path.length > 0) {
+    inherited.PATH = host.Path;
+  }
   const environment = { ...inherited, ...configured };
   if (assignedWorkspaceCwd?.trim()) {
     environment.PAPERCLIP_WORKSPACE_CWD = assignedWorkspaceCwd;
@@ -6415,6 +6427,8 @@ export function nativeSessionFailureSourceCode(
   if (error instanceof NativeSessionCleanupQuarantinedError)
     return "native_session_cleanup_quarantined";
   const message = error instanceof Error ? error.message : String(error);
+  if (/Pinned OpenCode runtime unavailable:|OpenCode native target is not qualified/i.test(message))
+    return "native_provider_runtime_missing";
   if (/classification=runtime_package_missing\)/.test(message))
     return "native_provider_runtime_missing";
   if (/native_provider_model_rejected/i.test(message))
@@ -6480,6 +6494,86 @@ export function nativeSessionFailureSourceCode(
     return "native_current_wake_comments_unread";
   }
   return "native_session_interrupted";
+}
+
+const NATIVE_FAILURE_TYPES = new Set([
+  "AbortError", "Error", "FetchError", "NativeCancellationPendingRecoveryError",
+  "NativeControllerDetachedForRestartError", "NativePermissionDeclinedError",
+  "NativeProviderTerminalFailure", "NativeResultPendingFinalizationError",
+  "NativeSessionCleanupQuarantinedError", "NativeSessionProtocolIntegrityError",
+  "PostgresError", "RangeError", "ReferenceError", "RemoteRunnerRecoveryError", "SyntaxError", "TypeError",
+]);
+const NATIVE_FAILURE_STAGES = new Set([
+  "attachment_prompt", "attachment_prompt_validation", "attachment_scope", "attachment_staging",
+  "controller_identity", "coordinator_claim", "native_session_execute",
+  "provider_setup", "remote_session_recovery", "result_finalize",
+  "runner_backend_setup", "runner_environment", "runtime_admission", "warm_session_retirement",
+  "warm_session_wait", "wake_context", "workspace_validation",
+]);
+const NATIVE_FAILURE_CODES = new Set([
+  "08001", "08006", "22P02", "23502", "23503", "23505", "23514",
+  "40001", "40P01", "57014", "EACCES", "EADDRINUSE", "ECONNREFUSED",
+  "ECONNRESET", "EPIPE", "ENOENT", "ERR_SOCKET_CLOSED", "ETIMEDOUT",
+]);
+
+export function safeNativeSessionFailureDiagnostic(error: unknown, stage: string) {
+  const chain: unknown[] = [];
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && !seen.has(current); depth += 1) {
+    seen.add(current);
+    chain.push(current);
+    current = record(current).cause;
+  }
+  const name = error instanceof Error ? error.name : "";
+  const errorCode = chain.map((entry) => record(entry).code).find(
+    (code): code is string => typeof code === "string" && NATIVE_FAILURE_CODES.has(code),
+  );
+  const messages = chain.map((entry) =>
+    entry instanceof Error ? entry.message.slice(0, 512) : "",
+  );
+  const safeSignal = safeNativeFailureSignal(messages, errorCode);
+  return {
+    failureStage: NATIVE_FAILURE_STAGES.has(stage) ? stage : "provider_setup",
+    failureType: NATIVE_FAILURE_TYPES.has(name) ? name : "unknown",
+    nativeErrorCode: errorCode ?? null,
+    safeSignal,
+  };
+}
+
+function safeNativeFailureSignal(
+  messages: string[],
+  errorCode: string | undefined,
+): string | null {
+  const message = messages.join("\n").slice(0, 2048);
+  if (errorCode === "ECONNREFUSED" || /ECONNREFUSED|connection refused/i.test(message)) {
+    return "connection_refused";
+  }
+  if (errorCode === "ECONNRESET" || /ECONNRESET|connection reset/i.test(message)) {
+    return "connection_reset";
+  }
+  if (errorCode === "ETIMEDOUT" || /ETIMEDOUT|timed? ?out|timeout/i.test(message)) {
+    return "operation_timeout";
+  }
+  if (/model.{0,48}(not found|does not exist|unavailable)|(?:not found|unavailable).{0,48}model/i.test(message)) {
+    return "model_unavailable";
+  }
+  if (/provider.{0,48}(not found|unknown|unavailable)|(?:not found|unknown).{0,48}provider/i.test(message)) {
+    return "provider_unavailable";
+  }
+  if (/cannot find package|module not found|failed to resolve.{0,48}(package|module)/i.test(message)) {
+    return "runtime_dependency_missing";
+  }
+  if (/unauthorized|invalid api key|status(?: code)?\s*401/i.test(message)) {
+    return "provider_authentication_failed";
+  }
+  if (/invalid.{0,32}(url|base.?url)|unsupported.{0,32}protocol/i.test(message)) {
+    return "provider_configuration_invalid";
+  }
+  if (/ENOENT|spawn.{0,48}(not found|failed)/i.test(message)) {
+    return "runtime_process_missing";
+  }
+  return null;
 }
 
 const NATIVE_CLEANUP_OPERATOR_RECOVERY_MESSAGE =
@@ -7628,25 +7722,55 @@ export async function executePaperclipNativeSession(input: {
     },
   ) => Promise<unknown>;
 }): Promise<AdapterExecutionResult> {
-  const agentKeyId = input.runnerEnvironment?.PAPERCLIP_AGENT_KEY_ID;
-  if (agentKeyId) {
-    // Recovered pre-upgrade inputs also need the current public identity marker
-    // before deciding whether an already-running provider can be reused.
-    input = { ...input, execution: { ...input.execution,
-      binding: { ...input.execution.binding, agentKeyId },
-    } };
-  }
-  if (input.observability) {
-    const preconfiguredCodex = input.observability.kind === "codex" && "homeMode" in input.execution && input.execution.homeMode === "preconfigured";
-    if (preconfiguredCodex) {
-      await input.onLog?.("stderr", "[bostan] Company observability is unavailable for a caller-owned Codex home.\n");
-      input = { ...input, observability: undefined };
-    } else {
-      const environment = { ...resolveNativeProviderEnvironment(input.execution.provider, input.runnerEnvironment) };
-      applyObservabilityEnvironment(environment, input.observability);
-      if (input.execution.provider.kind === "acpx" && input.observability.kind === "codex") environment.PAPERCLIP_OBSERVABILITY_CODEX_CONFIG = JSON.stringify(input.observability.otelConfig);
-      input = { ...input, runnerEnvironment: environment };
+  let outerFailureStage = "provider_setup";
+  let emittedNativeFailureDiagnostic = false;
+  const originalOnEvent = input.onEvent;
+  input = {
+    ...input,
+    onEvent: async (event) => {
+      await originalOnEvent?.(event);
+      if (event.eventType === "native.failure_diagnostic") emittedNativeFailureDiagnostic = true;
+    },
+  };
+  try {
+    const agentKeyId = input.runnerEnvironment?.PAPERCLIP_AGENT_KEY_ID;
+    if (agentKeyId) {
+      // Recovered pre-upgrade inputs also need the current public identity marker
+      // before deciding whether an already-running provider can be reused.
+      input = { ...input, execution: { ...input.execution,
+        binding: { ...input.execution.binding, agentKeyId },
+      } };
     }
+    if (input.observability) {
+      const preconfiguredCodex = input.observability.kind === "codex" && "homeMode" in input.execution && input.execution.homeMode === "preconfigured";
+      if (preconfiguredCodex) {
+        await input.onLog?.("stderr", "[bostan] Company observability is unavailable for a caller-owned Codex home.\n");
+        input = { ...input, observability: undefined };
+      } else {
+        const environment = { ...resolveNativeProviderEnvironment(input.execution.provider, input.runnerEnvironment) };
+        applyObservabilityEnvironment(environment, input.observability);
+        if (input.execution.provider.kind === "acpx" && input.observability.kind === "codex") environment.PAPERCLIP_OBSERVABILITY_CODEX_CONFIG = JSON.stringify(input.observability.otelConfig);
+        input = { ...input, runnerEnvironment: environment };
+      }
+    }
+  } catch (error) {
+    const safeFailureDiagnostic = safeNativeSessionFailureDiagnostic(error, "provider_setup");
+    await input.onEvent?.({
+      eventType: "native.failure_diagnostic",
+      level: "error",
+      message: "Native session setup failed before a result was produced.",
+      payload: {
+        failureDetail: {
+          originalFailureCode: nativeSessionFailureSourceCode(error),
+          recoveryMode: "ambiguous_state",
+          providerSessionEstablished: null,
+          providerEventsExist: null,
+          checkpointExists: null,
+          ...safeFailureDiagnostic,
+        },
+      },
+    }).catch(() => undefined);
+    throw error;
   }
   const runId = input.execution.binding.runId;
   if (nativeSessionStartups.has(runId)) {
@@ -7680,15 +7804,18 @@ export async function executePaperclipNativeSession(input: {
       throw new Error("native_session_supervisor_busy");
     }
     executingNativeOwnerScopes.set(ownerScope, ownerToken);
+    outerFailureStage = "warm_session_retirement";
     await retireSupersededWarmNativeSessions(
       ownerScope, nativeSessionScopeKey(input.execution),
     );
+    outerFailureStage = "runtime_admission";
     if ((input.execution.schema === "paperclip.native-execution-input.v6" || input.execution.schema === "paperclip.native-execution-input.v8") && isCloudManagedInstance()
         && (!input.useRunnerd || input.runnerExecutionTarget?.kind !== "remote"
           || input.runnerExecutionTarget.transport !== "sandbox")) {
       throw new Error(input.execution.provider.kind === "muse" ? "muse_cloud_requires_managed_runner" : "dot_cloud_requires_managed_runner");
     }
     if (!input.useRunnerd) {
+      outerFailureStage = "native_session_execute";
       return await executePaperclipNativeSessionWithinScope(input);
     }
     // The session scope is unaffected by appending server-staged attachment
@@ -7706,14 +7833,18 @@ export async function executePaperclipNativeSession(input: {
     // The shutdown sweep can have removed an idle owner while its remote
     // checkpoint is still being saved. The scope reservation also prevents
     // a later sweep from closing an owner this turn is about to acquire.
+    outerFailureStage = "warm_session_wait";
     await closingWarmNativeSessions.get(sessionScopeId);
 
     if (input.execution.schema === "paperclip.native-execution-input.v6" || input.execution.schema === "paperclip.native-execution-input.v8") {
+      outerFailureStage = "native_session_execute";
       return await executePaperclipNativeSessionWithinScope(input);
     }
+    outerFailureStage = "workspace_validation";
     const workspaceRoot = input.execution.workspace.cwd;
     if (workspaceRoot === null) throw new Error("native_workspace_required");
     const targetKind = input.runnerExecutionTarget?.kind ?? "local";
+    outerFailureStage = "attachment_scope";
     const chatAttachmentReadScope = new NativeChatAttachmentReadScope({
       db: input.db,
       binding: input.execution.binding,
@@ -7722,6 +7853,7 @@ export async function executePaperclipNativeSession(input: {
     });
     preparedInput = { ...input, chatAttachmentReadScope };
     cleanupStagedAttachments = () => chatAttachmentReadScope.close();
+    outerFailureStage = "attachment_staging";
     const attachmentStage = await stageNativeRunnerWakeAttachments({
       db: input.db,
       binding: {
@@ -7742,10 +7874,12 @@ export async function executePaperclipNativeSession(input: {
         throw new Error("paperclip_runner_attachment_staging_cleanup_failed");
       }
     };
+    outerFailureStage = "attachment_prompt";
     const stagedPrompt = renderNativeRunnerStagedAttachmentPrompt(
       attachmentStage.attachments,
     );
     if (stagedPrompt) {
+      outerFailureStage = "attachment_prompt_validation";
       preparedInput = {
         ...preparedInput,
         execution: parseNativeExecutionInput({
@@ -7757,10 +7891,32 @@ export async function executePaperclipNativeSession(input: {
         }),
       };
     }
+    outerFailureStage = "native_session_execute";
     return await executePaperclipNativeSessionWithinScope(preparedInput);
   } catch (error) {
     executionFailure = error;
     const remoteRunnerRecovery = readRemoteRunnerRecoveryError(error);
+    if (!emittedNativeFailureDiagnostic) {
+      const safeFailureDiagnostic = safeNativeSessionFailureDiagnostic(
+        error,
+        remoteRunnerRecovery ? "remote_session_recovery" : outerFailureStage,
+      );
+      await input.onEvent?.({
+        eventType: "native.failure_diagnostic",
+        level: "error",
+        message: "Native session preparation failed before a result was produced.",
+        payload: {
+          failureDetail: {
+            originalFailureCode: nativeSessionFailureSourceCode(error),
+            recoveryMode: "ambiguous_state",
+            providerSessionEstablished: null,
+            providerEventsExist: null,
+            checkpointExists: null,
+            ...safeFailureDiagnostic,
+          },
+        },
+      }).catch(() => undefined);
+    }
     if (remoteRunnerRecovery) {
       await input.onEvent?.({
         eventType: "native.remote_runner_recovery_failed",
@@ -7954,11 +8110,13 @@ async function executePaperclipNativeSessionWithinScope(
   }
   const leaseOwner =
     input.leaseOwner ?? `${effectiveRunnerInstanceId}:${randomUUID()}`;
+  let failureStage = "controller_identity";
   const controller = await currentNativeControllerIdentity();
   const leaseNow = new Date();
   const leaseExpiresAt = new Date(leaseNow.getTime() + 20 * 60_000);
   let attempt: number;
   try {
+    failureStage = "coordinator_claim";
     attempt = await trace.measure(
       "native.coordinator.claim",
       () =>
@@ -8158,6 +8316,7 @@ async function executePaperclipNativeSessionWithinScope(
     await trace.finish("failed");
     throw error;
   }
+  failureStage = "provider_setup";
   const controlPlaneInstanceId = `${effectiveRunnerInstanceId}:control`;
   const planSynchronizations: PlanSynchronization[] = [];
   const upsertPlanSynchronization = (
@@ -8586,6 +8745,7 @@ async function executePaperclipNativeSessionWithinScope(
     },
   );
   let native: Awaited<ReturnType<typeof executeNativeSession>>;
+  const nativeStartupReceipts: Array<Record<string, unknown>> = [];
   let releaseGoalController: (() => void) | null = null;
   const releaseRegisteredGoalController = () => {
     // The controller is assigned from the asynchronous onSession callback.
@@ -8809,6 +8969,7 @@ async function executePaperclipNativeSessionWithinScope(
     controller,
   });
   try {
+    failureStage = "runner_environment";
     const usesPluginTask = input.runnerExecutionTarget?.kind === "remote" && input.runnerExecutionTarget.transport === "sandbox" && !!input.runnerExecutionTarget.runnerTask;
     const prepareRunnerEnvironment = async () => {
       if (!usesPluginTask && input.managedGitHub && input.execution.schema !== "paperclip.native-execution-input.v6" && input.execution.schema !== "paperclip.native-execution-input.v8") {
@@ -8831,11 +8992,13 @@ async function executePaperclipNativeSessionWithinScope(
       && input.execution.schema !== "paperclip.native-execution-input.v6"
       && input.execution.schema !== "paperclip.native-execution-input.v8";
     if (!overlapGitHubPreparation) await prepareRunnerEnvironment();
+    failureStage = "wake_context";
     const expectedCurrentWakeComments = await timeController("wake_binding", () => resolveCurrentWakeCommentsBinding(
       input.db,
       input.execution.binding,
     ));
     let remoteWarmRecoveryPending = remoteWarmRecovery !== undefined;
+    failureStage = "runner_backend_setup";
     let runnerdBackend =
       input.useRunnerd && input.backend === undefined
         ? await timeController("backend_setup", () => createRunnerdBackend({
@@ -8858,6 +9021,7 @@ async function executePaperclipNativeSessionWithinScope(
           }))
         : null;
     if (remoteWarmRecovery) {
+      failureStage = "remote_session_recovery";
       await remoteWarmRecovery.revalidate(leaseOwner);
       const recovered = await runnerdBackend?.recoverSession?.(remoteWarmRecovery.checkpoint, {
         signal: new AbortController().signal,
@@ -8886,6 +9050,7 @@ async function executePaperclipNativeSessionWithinScope(
           )).then(rows => rows[0])
       : null;
     nativeSessionExecuteStartedAtMs = Date.now();
+    failureStage = "native_session_execute";
     native = await trace.measure(
       "native.session.execute",
       async () => {
@@ -8896,6 +9061,19 @@ async function executePaperclipNativeSessionWithinScope(
         trace.activate(runnerSessionStartupScope);
         const result = await trace.run(runnerSessionStartupScope, () =>
           executeNativeSession({
+            onStartupDiagnostic: (receipt) => {
+              if (nativeStartupReceipts.length < 32) {
+                nativeStartupReceipts.push({ ...receipt });
+              }
+              try {
+                void input.onLog?.(
+                  "stderr",
+                  `[bostan-native] ${JSON.stringify(receipt)}\n`,
+                );
+              } catch {
+                // Log sinks cannot block session startup.
+              }
+            },
             resumeInterruptedTurn: input.restartRecovery?.kind === "resume_dead_runner",
             getFreshSessionHandoff: input.getFreshSessionHandoff,
             onSessionAdmission: async () => {
@@ -8921,6 +9099,13 @@ async function executePaperclipNativeSessionWithinScope(
                 observability: input.observability,
                 environment: input.runnerEnvironment,
                 onSpawn: input.onSpawn,
+                onDiagnostic: (message) => {
+                  if (!message.startsWith("BOSTAN_NATIVE_PROVIDER_LIFECYCLE ")) return;
+                  void input.onLog?.(
+                    "stderr",
+                    `[bostan-native] ${message.slice(0, 1_024)}\n`,
+                  );
+                },
                 opencodeEnvironment: resolveNativeProviderEnvironment(input.execution.provider, input.runnerEnvironment),
                 acpxEnvironment: resolveNativeProviderEnvironment(input.execution.provider, input.runnerEnvironment),
                 opencodeRuntimeDirectory: resolve(
@@ -9188,6 +9373,7 @@ async function executePaperclipNativeSessionWithinScope(
       },
       { parentName: "task.provider_session" },
     );
+    failureStage = "result_finalize";
     // A detached consumer can resolve successfully after its stream closes.
     // Only the replacement controller may settle the run or certify accounting.
     assertControllerActive();
@@ -9366,6 +9552,26 @@ async function executePaperclipNativeSessionWithinScope(
           : providerUsageLimitObserved
             ? "native_provider_usage_limit"
             : classifiedFailureCode;
+      const safeFailureDiagnostic = safeNativeSessionFailureDiagnostic(
+        error,
+        readRemoteRunnerRecoveryError(error) ? "remote_session_recovery" : failureStage,
+      );
+      await input.onEvent?.({
+        eventType: "native.failure_diagnostic",
+        level: "error",
+        message: "Native session failed before producing a result.",
+        payload: {
+          failureDetail: {
+            originalFailureCode: sourceFailureCode,
+            recoveryMode: "ambiguous_state",
+            providerSessionEstablished: null,
+            providerEventsExist: null,
+            checkpointExists: null,
+            startupPhases: nativeStartupReceipts.slice(-32),
+            ...safeFailureDiagnostic,
+          },
+        },
+      }).catch(() => undefined);
       const recoveryEvidence = await nativeProviderRecoveryEvidence({
         db: input.db,
         runId: input.execution.binding.runId,
@@ -10007,6 +10213,16 @@ function createNativeTurnAccounting(provider: NativeExecutionInput["provider"]) 
   };
 }
 
+function isVerifiedZeroCostLocalNativeProvider(
+  provider?: NativeExecutionInput["provider"],
+): boolean {
+  return (
+    provider?.kind === "opencode" &&
+    typeof provider.model === "string" &&
+    provider.model.startsWith("ollama/")
+  );
+}
+
 export function nativeUsageCostUsd(
   usage: Record<string, unknown> | null,
   provider?: NativeExecutionInput["provider"],
@@ -10021,10 +10237,19 @@ export function nativeUsageCostUsd(
   const direct = numericUsageField(measurement, ["cacheAdjustedCostUsd", "providerCostUsd", "costUsd"])
     ?? (hasRunDelta ? undefined : numericUsageField(usage, ["cacheAdjustedCostUsd", "providerCostUsd", "costUsd"]));
   // PRP currently defaults an absent providerCostUsd to zero. That zero is
-  // not proof of a free request when the runtime observed token consumption.
+  // not proof of a free request when the runtime observed token consumption,
+  // except for native OpenCode `ollama/*` models whose driver transport is
+  // strictly confined to a local loopback Ollama endpoint.
   if (direct !== undefined && direct > 0) return direct;
   const normalized = normalizeNativeUsage(usage);
-  if (direct === 0 && normalized && Object.values(normalized).every(value => value === 0)) return 0;
+  if (
+    direct === 0 &&
+    normalized &&
+    (Object.values(normalized).every((value) => value === 0) ||
+      isVerifiedZeroCostLocalNativeProvider(provider))
+  ) {
+    return 0;
+  }
   const cost = record(hasRunDelta ? measurement.cost : usage.cost);
   const currency =
     typeof cost.currency === "string" ? cost.currency.toUpperCase() : "USD";
@@ -13355,6 +13580,14 @@ async function createRunnerdBackendWithinSessionClaim(
         environment: effectiveRunnerEnvironment,
         observability: input.observability,
         onDiagnostic: (message) => {
+          if (runnerExecution.provider.kind === "opencode") {
+            if (!message.startsWith("BOSTAN_NATIVE_PROVIDER_LIFECYCLE ")) return;
+            void input.onLog?.(
+              "stderr",
+              `[bostan-native] ${message.slice(0, 1_024)}\n`,
+            );
+            return;
+          }
           void input.onLog?.(
             "stderr",
             `[paperclip-runner] runnerd diagnostic: ${redactSensitiveText(message).slice(-4_096)}\n`,
