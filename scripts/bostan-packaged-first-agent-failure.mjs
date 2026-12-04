@@ -39,7 +39,34 @@ export function packagedFirstAgentFailureReceipt(stage, error) {
     code = normalized;
   } else if (/^native_agent_setup_(?:harness_free_provider_limited|harness_probe_(?:transport_unavailable|error_event|process_exit|failed)|harness_test_failed|lifecycle_verification_failed)$/.test(normalized)) {
     code = normalized;
+  } else if (/^(?:packaged_startup_failure_[A-Z0-9_]{1,145}|desktop_private_health_startup_timeout_[a-z0-9_]{1,80}|desktop_exited_before_owned_process_tree_[a-z0-9_-]{1,32})$/.test(normalized)) {
+    code = normalized;
   } else if ([
+    "desktop_process_ownership_probe_failed",
+    "desktop_exited_before_authenticated_private_health",
+    "first_app_process_tree_cleanup_unverified",
+    "first_app_process_tree_survived_shutdown",
+    "synthetic_user_signin_after_restart_failed",
+    "first_agent_records_not_persisted_after_restart",
+    "automatic_assignment_run_not_found",
+    "native_first_agent_run_timeout",
+    "first_agent_usage_cost_not_verified_zero",
+    "first_agent_task_not_persisted_done",
+    "second_task_automatic_assignment_run_not_found",
+    "second_native_agent_run_timeout",
+    "second_agent_usage_cost_not_verified_zero",
+    "second_agent_task_not_persisted_done",
+    "cancellation_task_assignment_run_not_found",
+    "cancellation_task_finished_before_native_session_could_be_cancelled",
+    "cancellation_task_native_session_start_not_observed",
+    "native_cancellation_request_not_persisted",
+    "native_cancellation_settlement_not_persisted",
+    "native_cancellation_terminal_event_not_persisted",
+    "cancelled_native_runner_process_cleanup_unverified",
+    "post_cancellation_recovery_assignment_run_not_found",
+    "post_cancellation_native_recovery_run_timeout",
+    "post_cancellation_recovery_cost_not_verified_zero",
+    "post_cancellation_recovery_task_not_done",
     "native_agent_lifecycle_failed",
     "native_agent_readiness_timeout",
     "native_runner_not_selected",

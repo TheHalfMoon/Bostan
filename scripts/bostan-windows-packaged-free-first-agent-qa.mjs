@@ -208,7 +208,7 @@ async function api(base, operation, route, { body, cookie } = {}) {
   return { response, data };
 }
 
-async function findHealth(child, startupEvidence) {
+async function findHealth(child, startupEvidence, { expectedBootstrapStatus = "bootstrap_pending" } = {}) {
   const deadline = Date.now() + 180_000;
   let lastMetricSampleAt = 0;
   while (Date.now() < deadline && child.exitCode === null) {
@@ -249,7 +249,7 @@ async function findHealth(child, startupEvidence) {
       try {
         const { response, data } = await api(`http://127.0.0.1:${port}`, "GET", "health");
         if (response.ok && data?.status === "ok" && data.deploymentMode === "authenticated" &&
-            data.deploymentExposure === "private" && data.bootstrapStatus === "bootstrap_pending") {
+            data.deploymentExposure === "private" && data.bootstrapStatus === expectedBootstrapStatus) {
           startupEvidence.healthOutcome = "authenticated_private_health_ready";
           return `http://127.0.0.1:${port}`;
         }
@@ -314,7 +314,7 @@ async function closeMainWindow(child) {
   if (child.exitCode === null) throw new Error("desktop_did_not_confirm_graceful_shutdown");
 }
 
-async function launchPackagedApp(env, chromiumProfile, onChild = () => {}) {
+async function launchPackagedApp(env, chromiumProfile, onChild = () => {}, options = {}) {
   const startupEvidence = createStartupEvidence();
   const appChild = spawn(APP_EXE, [`--user-data-dir=${chromiumProfile}`], {
     cwd: APP, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
@@ -344,7 +344,7 @@ async function launchPackagedApp(env, chromiumProfile, onChild = () => {}) {
     const code = await exited;
     throw new Error(`desktop_exited_before_owned_process_tree_${code ?? "unknown"}`);
   }
-  const base = await findHealth(appChild, startupEvidence);
+  const base = await findHealth(appChild, startupEvidence, options);
   return { child: appChild, base, startupEvidence };
 }
 
@@ -516,7 +516,7 @@ async function run() {
     const firstProcessTree = processTree(firstProcessRoot);
     if (firstProcessTree.size !== 0) throw new Error("first_app_process_tree_survived_shutdown");
 
-    launch = await launchPackagedApp(env, chromiumProfile, value => { child = value; });
+    launch = await launchPackagedApp(env, chromiumProfile, value => { child = value; }, { expectedBootstrapStatus: "ready" });
     child = launch.child;
     base = launch.base;
     console.log("BOSTAN_PACKAGED_DESKTOP_RESTART_READY_PASS");

@@ -56,7 +56,11 @@ test("Windows CI forwards only bounded packaged first-agent stage and failure re
   assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=agent_readiness code=native_agent_setup_harness_probe_error_event"), true);
   assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=agent_readiness code=native_agent_setup_harness_probe_process_exit"), true);
   assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=agent_readiness code=native_agent_readiness_timeout"), true);
+  assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=restart_recovery code=desktop_private_health_startup_timeout_ready_no_observed_phase_or_process_progress_for_30s"), true);
+  assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=restart_recovery code=first_agent_records_not_persisted_after_restart"), true);
+  assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=second_task_execution code=second_native_agent_run_timeout"), true);
   assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=cleanup code=qa_process_still_owns_temp_profile"), true);
+  assert.match(harness, /launchPackagedApp\([\s\S]*expectedBootstrapStatus:\s*"ready"/, "restart recovery expects bootstrapStatus ready");
   assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=company_create code=sk_private_token"), false);
   assert.equal(receiptPattern.test("BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=C:\\Users\\private code=secret"), false);
   assert.match(harness, /console\.log\(receipt\)/, "safe failure receipt goes through the wrapper's stdout filter");

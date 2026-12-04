@@ -72,3 +72,27 @@ test("cleanup failures retain a separate safe receipt after an earlier journey f
     "BOSTAN_PACKAGED_FIRST_AGENT_CLEANUP_FAILURE code=unclassified",
   );
 });
+
+test("restart recovery and execution timeouts surface bounded deterministic codes", () => {
+  assert.equal(
+    packagedFirstAgentFailureReceipt(
+      "restart_recovery",
+      new Error("desktop_private_health_startup_timeout_ready_no_observed_phase_or_process_progress_for_30s"),
+    ),
+    "BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=restart_recovery code=desktop_private_health_startup_timeout_ready_no_observed_phase_or_process_progress_for_30s",
+  );
+  assert.equal(
+    packagedFirstAgentFailureReceipt(
+      "restart_recovery",
+      new Error("first_agent_records_not_persisted_after_restart"),
+    ),
+    "BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=restart_recovery code=first_agent_records_not_persisted_after_restart",
+  );
+  assert.equal(
+    packagedFirstAgentFailureReceipt(
+      "desktop_startup",
+      new Error("packaged_startup_failure_POSTGRES_START_FAILED_POSTGRES_START_PROCESS_EXIT_CODE_1"),
+    ),
+    "BOSTAN_PACKAGED_FIRST_AGENT_FAIL stage=desktop_startup code=packaged_startup_failure_POSTGRES_START_FAILED_POSTGRES_START_PROCESS_EXIT_CODE_1",
+  );
+});
