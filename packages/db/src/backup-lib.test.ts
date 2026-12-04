@@ -75,13 +75,91 @@ describe("createBufferedTextFileWriter", () => {
   });
 });
 
+describe("restore error redaction", () => {
+  it("omits SQL content and subprocess diagnostics when psql fails", async () => {
+    const dir = createTempDir("bostan-restore-redaction-");
+    const backupFile = path.join(dir, "synthetic.sql.gz");
+    const sqlPayloadMarker = "sql-payload-marker-7821";
+    fs.writeFileSync(backupFile, gzipSync(`SELECT '${sqlPayloadMarker}';\n`));
+    const previous = process.env.PAPERCLIP_PSQL_PATH;
+    process.env.PAPERCLIP_PSQL_PATH = path.join(dir, "missing-psql-executable");
+    try {
+      let failure: unknown;
+      try {
+        await runDatabaseRestore({
+          connectionString: "postgres://127.0.0.1:1/bostan_restore_test",
+          backupFile,
+        });
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(Error);
+      const message = (failure as Error).message;
+      expect(message).toContain("restore command failed");
+      expect(message).toContain("output omitted");
+      expect(message).not.toContain(sqlPayloadMarker);
+      expect(message).not.toContain("postgres://127.0.0.1:1/bostan_restore_test");
+      expect(message).not.toContain(dir);
+      expect(message).not.toContain("ENOENT");
+    } finally {
+      if (previous === undefined) delete process.env.PAPERCLIP_PSQL_PATH;
+      else process.env.PAPERCLIP_PSQL_PATH = previous;
+    }
+  });
+
+  it("redacts malformed URLs across JavaScript restore fallback and backup errors", async () => {
+    const dir = createTempDir("bostan-url-redaction-");
+    const backupFile = path.join(dir, "breakpoints.sql.gz");
+    fs.writeFileSync(
+      backupFile,
+      gzipSync("-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900\nSELECT 1;\n"),
+    );
+    const previousPsql = process.env.PAPERCLIP_PSQL_PATH;
+    process.env.PAPERCLIP_PSQL_PATH = path.join(dir, "missing-psql-executable");
+    try {
+      let restoreFailure: unknown;
+      try {
+        await runDatabaseRestore({
+          connectionString: "not-a-valid-url://bostan_test",
+          backupFile,
+        });
+      } catch (error) {
+        restoreFailure = error;
+      }
+      expect(restoreFailure).toBeInstanceOf(Error);
+      expect((restoreFailure as Error).message).toContain("SQL content omitted from diagnostics");
+      expect((restoreFailure as Error).message).not.toContain("not-a-valid-url://bostan_test");
+      expect((restoreFailure as Error & { input?: unknown }).input).toBeUndefined();
+
+      let backupFailure: unknown;
+      try {
+        await runDatabaseBackup({
+          connectionString: "not-a-valid-url://bostan_backup_test",
+          backupDir: path.join(dir, "backups"),
+          retention: { dailyDays: 1, weeklyWeeks: 1, monthlyMonths: 1 },
+        });
+      } catch (error) {
+        backupFailure = error;
+      }
+      expect(backupFailure).toBeInstanceOf(Error);
+      expect((backupFailure as Error).message).toContain("Database backup failed");
+      expect((backupFailure as Error).message).not.toContain("not-a-valid-url://bostan_backup_test");
+      expect((backupFailure as Error & { input?: unknown; spawnargs?: unknown }).input).toBeUndefined();
+      expect((backupFailure as Error & { spawnargs?: unknown }).spawnargs).toBeUndefined();
+    } finally {
+      if (previousPsql === undefined) delete process.env.PAPERCLIP_PSQL_PATH;
+      else process.env.PAPERCLIP_PSQL_PATH = previousPsql;
+    }
+  });
+});
+
 describeEmbeddedPostgres("runDatabaseBackup", () => {
   it("preserves a post-pg_dump verification error without falling back or pruning", async () => {
     const connectionString = await createTempDatabase();
     const backupDir = createTempDir("checkpoint-pg-dump-");
     const executable = path.join(backupDir, "pg-dump-fixture");
     fs.writeFileSync(executable, "#!/bin/sh\nprintf 'SELECT 1;\\n'\n", { mode: 0o700 });
-    const history = path.join(backupDir, "paperclip-history.sql.gz");
+    const history = path.join(backupDir, "bostan-history.sql.gz");
     const historyBytes = gzipSync("SELECT 'history';");
     fs.writeFileSync(history, historyBytes);
     fs.utimesSync(history, new Date(0), new Date(0));
@@ -101,7 +179,7 @@ describeEmbeddedPostgres("runDatabaseBackup", () => {
       })).rejects.toBe(failure);
       expect(verified).toBe(1);
       expect(fs.readFileSync(history)).toEqual(historyBytes);
-      expect(fs.readdirSync(backupDir).filter(name => name.endsWith(".sql.gz"))).toEqual(["paperclip-history.sql.gz"]);
+      expect(fs.readdirSync(backupDir).filter(name => name.endsWith(".sql.gz"))).toEqual(["bostan-history.sql.gz"]);
     } finally {
       if (previous === undefined) delete process.env.PAPERCLIP_PG_DUMP_PATH;
       else process.env.PAPERCLIP_PG_DUMP_PATH = previous;
