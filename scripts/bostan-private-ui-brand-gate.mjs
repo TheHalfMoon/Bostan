@@ -35,12 +35,12 @@ export function auditBostanStatusSvgSource(svg) {
   // Even allowlisted SVG elements can execute handlers or navigate via attributes.
   // The canonical status mark requires neither event handlers nor linked resources.
   // Reject all href/src and XML base declarations, not just known remote schemes.
-  if (/\s(?:on[a-z][\w:-]*|(?:xlink:)?href|src|xml:base)\s*=/i.test(decoded)) {
+  if (/(?:^|[\s/])(?:on[a-z][\w:-]*|(?:xlink:)?href|src|xml:base)\s*=/i.test(decoded)) {
     issues.push("Status SVG contains executable, linked or base URI attributes");
   }
   // CSS escapes can spell @import or url without matching literal URL patterns.
-  // Neither escapes nor URL references are required by the canonical animation.
-  if (/\\/.test(decoded) || /url\s*\(/i.test(decoded)) {
+  // Neither escapes nor URL/image-set references are required by the canonical animation.
+  if (/\\/.test(decoded) || /(?:url|-webkit-image-set|image-set)\s*\(/i.test(decoded)) {
     issues.push("Status SVG contains unreviewed CSS escapes or URL references");
   }
   if (/<\s*(?:script|foreignObject|iframe|image|use|feImage)\b/i.test(decoded)) {
@@ -62,9 +62,22 @@ function parseHtmlOpeningTags(html) {
     const lt = html.indexOf("<", i);
     if (lt < 0) break;
     if (html.startsWith("<!--", lt)) {
-      const commentEnd = html.indexOf("-->", lt + 4);
-      if (commentEnd < 0) break;
-      i = commentEnd + 3;
+      if (html.startsWith("<!-->", lt)) {
+        i = lt + 5;
+        continue;
+      }
+      if (html.startsWith("<!--->", lt)) {
+        i = lt + 6;
+        continue;
+      }
+      const endStd = html.indexOf("-->", lt + 4);
+      const endBang = html.indexOf("--!>", lt + 3);
+      if (endStd < 0 && endBang < 0) break;
+      if (endBang >= 0 && (endStd < 0 || endBang < endStd)) {
+        i = endBang + 4;
+      } else {
+        i = endStd + 3;
+      }
       continue;
     }
     const nameMatch = /^<([a-z][a-z0-9:_-]*)(?=[\s/>])/i.exec(html.slice(lt));
@@ -90,6 +103,13 @@ function parseHtmlOpeningTags(html) {
       pos += attrMatch[0].length;
     }
     tags.push({ name, attrs });
+    if (name === "script") {
+      const closeScript = /<\/script(?:[\s/][^>]*)?>/i.exec(html.slice(pos));
+      if (closeScript) {
+        i = pos + closeScript.index + closeScript[0].length;
+        continue;
+      }
+    }
     i = pos;
   }
   return tags;
@@ -98,10 +118,11 @@ function parseHtmlOpeningTags(html) {
 const RESOURCE_FETCHING_TAGS = new Set([
   "script", "link", "img", "iframe", "audio", "video", "source",
   "track", "embed", "input", "object", "form", "image", "use", "feimage",
+  "body", "table", "td", "th", "button",
 ]);
 
 const RESOURCE_URL_ATTRIBUTES = new Set([
-  "src", "href", "xlink:href", "poster", "formaction", "action", "data",
+  "src", "href", "xlink:href", "poster", "formaction", "action", "data", "background",
 ]);
 
 /** Pure, read-only brand admission for private Bostan UI source snapshots. */
@@ -185,8 +206,10 @@ export function auditBostanUiBrandSnapshot(files) {
       }
       const hasExternalUrl = tag.attrs.some(attr => {
         if (!RESOURCE_URL_ATTRIBUTES.has(attr.name)) return false;
-        // URL parsers strip ASCII tabs and newlines even when embedded in a scheme.
-        const url = decodeReferences(attr.value).replace(/[\t\n\r]/g, "").trimStart();
+        // WHATWG URL parsers strip leading/trailing C0 controls + ASCII spaces and embedded tab/CR/LF.
+        const url = decodeReferences(attr.value)
+          .replace(/[\t\n\r]/g, "")
+          .replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
         // Reject URL schemes and browser-normalized backslash variants, not only HTTP(S).
         // The offline entry point only needs local absolute or relative paths.
         return /^(?:[a-z][a-z0-9+.-]*:|\/\/|\\\\)/i.test(url) || url.includes("\\");

@@ -412,3 +412,35 @@ test("refuses scripts after unquoted attribute containing a quote and comment te
   source["ui/index.html"] += '<img data-x=a" data-y="><!--"><script src="https://external.example.invalid/x.js"></script><!--">';
   assert.ok(auditBostanUiBrandSnapshot(source).some(issue => issue.includes("remote script or link")));
 });
+
+test("refuses scripts after HTML5 abruptly-closed and bang-closed comments", () => {
+  for (const comment of [
+    '<!--><script src="https://external.example.invalid/a.js"></script>',
+    '<!---><script src="https://external.example.invalid/a.js"></script>',
+    '<!-- closed --!><script src="https://external.example.invalid/a.js"></script>',
+    '<!---!><script src="https://external.example.invalid/a.js"></script>',
+    '<script>const s = "<!--";</script><script src="https://external.example.invalid/a.js"></script>',
+  ]) {
+    const source = fixture();
+    source["ui/index.html"] += comment;
+    assert.ok(auditBostanUiBrandSnapshot(source).some(issue => issue.includes("remote script or link")), comment);
+  }
+});
+
+test("refuses C0-control-prefixed resource URLs and legacy background/button targets", () => {
+  for (const tag of [
+    '<script src="&#x01;https://external.example.invalid/a.js"></script>',
+    '<img src="&#31;https://external.example.invalid/a.png">',
+    '<body background="https://external.example.invalid/bg.png">',
+    '<button formaction="https://external.example.invalid/submit">Go</button>',
+  ]) {
+    const source = fixture();
+    source["ui/index.html"] += tag;
+    assert.ok(auditBostanUiBrandSnapshot(source).some(issue => issue.includes("remote script or link")), tag);
+  }
+});
+
+test("refuses SVG CSS image-set and slash-delimited event handlers", () => {
+  assert.ok(auditBostanStatusSvgSource('<svg><style>.x{fill:image-set("https://example.invalid/a.png" 1x)}</style><path d="M0 0"/></svg>').length > 0);
+  assert.ok(auditBostanStatusSvgSource('<svg/onload="alert(1)"><path d="M0 0"/></svg>').length > 0);
+});
