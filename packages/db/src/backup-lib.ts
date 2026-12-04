@@ -72,23 +72,35 @@ type ExtensionDefinition = {
 
 const DEFAULT_BACKUP_WRITE_BUFFER_BYTES = 1024 * 1024;
 const BACKUP_DATA_CURSOR_ROWS = 100;
-const BACKUP_CLI_STDERR_BYTES = 64 * 1024;
 const BACKUP_BREAKPOINT_DETECT_BYTES = 64 * 1024;
 
 const STATEMENT_BREAKPOINT = "-- paperclip statement breakpoint 69f6f3f1-42fd-46a6-bf17-d1d85f8f3900";
 
-function sanitizeRestoreErrorMessage(error: unknown): string {
-  if (error && typeof error === "object") {
-    const record = error as Record<string, unknown>;
-    const firstLine = typeof record.message === "string"
-      ? record.message.split(/\r?\n/, 1)[0]?.trim()
-      : "";
-    const detail = typeof record.detail === "string" ? record.detail.trim() : "";
-    const severity = typeof record.severity === "string" ? record.severity.trim() : "";
-    const message = firstLine || detail || (error instanceof Error ? error.message : String(error));
-    return severity ? `${severity}: ${message}` : message;
+function extractSafeErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== "object") return null;
+  const code = (error as Record<string, unknown>).code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,24}$/.test(code) ? code : null;
+}
+
+function sanitizeBackupError(error: unknown, label: string): Error {
+  const code = extractSafeErrorCode(error);
+  const detail = code ? ` (${code}; details omitted)` : " (details omitted)";
+  const sanitized = new Error(`${label} failed${detail}`);
+  if (code) {
+    (sanitized as Error & { code?: string }).code = code;
   }
-  return error instanceof Error ? error.message : String(error);
+  return sanitized;
+}
+
+function sanitizeRestoreErrorMessage(error: unknown): string {
+  // psql stderr can echo SQL literals, credentials, and local paths.
+  // Preserve only an allowlisted machine-readable code, not free-form text.
+  const code = error && typeof error === "object"
+    ? (error as Record<string, unknown>).code
+    : null;
+  return typeof code === "string" && /^[A-Z0-9]{5}$/.test(code)
+    ? `restore command failed (code ${code}; output omitted)`
+    : "restore command failed (output omitted)";
 }
 
 function timestamp(date: Date = new Date()): string {
@@ -296,28 +308,20 @@ function formatSqlValue(
   return formatSqlLiteral(String(val));
 }
 
-function appendCapturedStderr(previous: string, chunk: Buffer | string): string {
-  const next = previous + (Buffer.isBuffer(chunk) ? chunk.toString("utf8") : chunk);
-  if (Buffer.byteLength(next, "utf8") <= BACKUP_CLI_STDERR_BYTES) return next;
-  return Buffer.from(next, "utf8").subarray(-BACKUP_CLI_STDERR_BYTES).toString("utf8");
-}
-
 async function waitForChildExit(child: ReturnType<typeof spawn>, label: string): Promise<void> {
-  let stderr = "";
-  child.stderr?.on("data", (chunk) => {
-    stderr = appendCapturedStderr(stderr, chunk);
-  });
+  child.stderr?.resume();
 
   const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
-    child.once("error", reject);
+    child.once("error", (error) => reject(sanitizeBackupError(error, basename(label) || "database tool")));
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
 
+  const safeLabel = basename(label) || "database tool";
   if (result.signal) {
-    throw new Error(`${label} exited via ${result.signal}${stderr.trim() ? `: ${stderr.trim()}` : ""}`);
+    throw new Error(`${safeLabel} exited via ${result.signal} (output omitted)`);
   }
   if (result.code !== 0) {
-    throw new Error(`${label} failed with exit code ${result.code ?? "unknown"}${stderr.trim() ? `: ${stderr.trim()}` : ""}`);
+    throw new Error(`${safeLabel} failed with exit code ${result.code ?? "unknown"} (output omitted)`);
   }
 }
 
@@ -529,30 +533,57 @@ export function createBufferedTextFileWriter(filePath: string, maxBufferedBytes 
 }
 
 export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise<RunDatabaseBackupResult> {
-  const filenamePrefix = opts.filenamePrefix ?? "paperclip";
+  // A library caller must not accidentally select a default database or filesystem
+  // location when the backup target is absent or blank.
+  if (typeof opts.connectionString !== "string" || opts.connectionString.trim().length === 0) {
+    throw new Error("Invalid backup connection string. Specify the intended database explicitly.");
+  }
+  if (typeof opts.backupDir !== "string" || opts.backupDir.trim().length === 0) {
+    throw new Error("Invalid backup directory. Specify a nonblank destination.");
+  }
+  const filenamePrefix = opts.filenamePrefix ?? "bostan";
+  // Validate at the library boundary, not only in the CLI: this value is used
+  // both to construct a filesystem path and to select files for pruning.
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(filenamePrefix)) {
+    throw new Error("Invalid backup filename prefix. Use letters, numbers, underscores or hyphens.");
+  }
   const retention = opts.retention;
+  // Reject invalid retention at the library boundary before creating an archive
+  // or pruning existing recovery points. NaN and fractional values must not
+  // silently change the effective retention window.
+  if (!retention || ![retention.dailyDays, retention.weeklyWeeks, retention.monthlyMonths]
+    .every((value) => Number.isSafeInteger(value) && value >= 1)) {
+    throw new Error("Invalid backup retention policy. All retention periods must be positive integers.");
+  }
   const connectTimeout = Math.max(1, Math.trunc(opts.connectTimeoutSeconds ?? 5));
   const backupEngine = opts.backupEngine ?? "auto";
   let effectiveBackupEngine = backupEngine;
   const canUsePgDump = !hasBackupTransforms(opts);
   const excludedTableNames = normalizeTableNameSet(opts.excludeTables);
   const nullifiedColumnsByTable = normalizeNullifyColumnMap(opts.nullifyColumns);
-  let sql = postgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
-  let sqlClosed = false;
+  let sql: ReturnType<typeof postgres> | null = null;
+  let sqlClosed = true;
   const closeSql = async () => {
-    if (sqlClosed) return;
+    if (!sql || sqlClosed) return;
     sqlClosed = true;
     await sql.end();
   };
-  mkdirSync(opts.backupDir, { recursive: true });
-  // Initial and final sleep checks can run within the same second. A failed
-  // second checkpoint must never overwrite the first verified recovery point.
-  const checkpointSuffix = opts.verifyBeforePrune ? `-${randomUUID()}` : "";
-  const sqlFile = resolve(opts.backupDir, `${filenamePrefix}-${timestamp()}${checkpointSuffix}.sql`);
-  const backupFile = `${sqlFile}.gz`;
-  const writer = createBufferedTextFileWriter(sqlFile);
+  let sqlFile = "";
+  let backupFile = "";
+  let writer: ReturnType<typeof createBufferedTextFileWriter> | null = null;
+  let verifyError: unknown;
 
   try {
+    sql = postgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
+    sqlClosed = false;
+    mkdirSync(opts.backupDir, { recursive: true });
+    // Initial and final sleep checks can run within the same second. A failed
+    // second checkpoint must never overwrite the first verified recovery point.
+    const checkpointSuffix = opts.verifyBeforePrune ? `-${randomUUID()}` : "";
+    sqlFile = resolve(opts.backupDir, `${filenamePrefix}-${timestamp()}${checkpointSuffix}.sql`);
+    backupFile = `${sqlFile}.gz`;
+    writer = createBufferedTextFileWriter(sqlFile);
+
     if (backupEngine === "pg_dump" || (backupEngine === "auto" && canUsePgDump)) {
       await sql`SELECT 1`;
       let dumped = false;
@@ -581,7 +612,12 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         // must retain their original error and must not reuse a closed writer.
         await writer.abort();
         const sizeBytes = statSync(backupFile).size;
-        await opts.verifyBeforePrune?.(backupFile);
+        try {
+          await opts.verifyBeforePrune?.(backupFile);
+        } catch (error) {
+          verifyError = error;
+          throw error;
+        }
         const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix);
         return { backupFile, sizeBytes, prunedCount };
       }
@@ -589,7 +625,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
 
     await sql`SELECT 1`;
 
-    const emit = (line: string) => writer.emit(line);
+    const emit = (line: string) => writer!.emit(line);
     const emitStatement = (statement: string) => {
       emit(statement);
       emit(STATEMENT_BREAKPOINT);
@@ -1057,7 +1093,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
     emitStatement("COMMIT;");
     emit("");
 
-    await writer.close();
+    await writer!.close();
 
     // Compress the SQL file with gzip
     const sqlReadStream = createReadStream(sqlFile);
@@ -1066,7 +1102,12 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
     unlinkSync(sqlFile);
 
     const sizeBytes = statSync(backupFile).size;
-    await opts.verifyBeforePrune?.(backupFile);
+    try {
+      await opts.verifyBeforePrune?.(backupFile);
+    } catch (error) {
+      verifyError = error;
+      throw error;
+    }
     const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix);
 
     return {
@@ -1075,14 +1116,17 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
       prunedCount,
     };
   } catch (error) {
-    await writer.abort();
+    await writer?.abort();
     if (existsSync(backupFile)) {
       try { unlinkSync(backupFile); } catch { /* ignore */ }
     }
     if (existsSync(sqlFile)) {
       try { unlinkSync(sqlFile); } catch { /* ignore */ }
     }
-    throw error;
+    if (verifyError !== undefined && error === verifyError) {
+      throw error;
+    }
+    throw sanitizeBackupError(error, "Database backup");
   } finally {
     await closeSql();
   }
@@ -1090,39 +1134,41 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
 
 export async function runDatabaseRestore(opts: RunDatabaseRestoreOptions): Promise<void> {
   const connectTimeout = Math.max(1, Math.trunc(opts.connectTimeoutSeconds ?? 5));
-  let psqlRestoreError: unknown = null;
   try {
     await restoreWithPsql(opts, connectTimeout);
     return;
   } catch (error) {
-    psqlRestoreError = error;
-    if (!(await hasStatementBreakpoints(opts.backupFile))) {
+    let hasBreakpoints = false;
+    try {
+      hasBreakpoints = await hasStatementBreakpoints(opts.backupFile);
+    } catch {
+      hasBreakpoints = false;
+    }
+    if (!hasBreakpoints) {
       throw new Error(
         `Failed to restore ${basename(opts.backupFile)} with psql: ${sanitizeRestoreErrorMessage(error)}`,
       );
     }
   }
 
-  const sql = postgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
-
+  let sql: ReturnType<typeof postgres> | null = null;
   try {
+    sql = postgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
     await sql`SELECT 1`;
     for await (const statement of readRestoreStatements(opts.backupFile)) {
       await sql.unsafe(statement).execute();
     }
   } catch (error) {
-    const statementPreview = typeof error === "object" && error !== null && typeof (error as Record<string, unknown>).query === "string"
-      ? String((error as Record<string, unknown>).query)
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find((line) => line.length > 0 && !line.startsWith("--"))
-      : null;
-    const psqlMessage = psqlRestoreError === null ? "" : `; psql error: ${sanitizeRestoreErrorMessage(psqlRestoreError)}`;
+    // SQL literals and driver error messages can contain sensitive restored data.
+    // Keep only a validated SQLSTATE code, never query text or database details.
+    const rawCode = error && typeof error === "object" ? (error as Record<string, unknown>).code : null;
+    const code = typeof rawCode === "string" && /^[A-Z0-9]{1,8}$/.test(rawCode)
+      ? ` (SQLSTATE ${rawCode})` : "";
     throw new Error(
-      `Failed to restore ${basename(opts.backupFile)}: ${sanitizeRestoreErrorMessage(error)}${statementPreview ? ` [statement: ${statementPreview.slice(0, 120)}]` : ""}${psqlMessage}`,
+      `Failed to restore ${basename(opts.backupFile)}${code}. SQL content omitted from diagnostics.`,
     );
   } finally {
-    await sql.end();
+    if (sql) await sql.end();
   }
 }
 
