@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   auditBostanIdentityFiles,
+  readSafeTrackedSymlinkTarget,
   scanBostanIdentityCheckout,
   validateBostanIdentityExceptions,
 } from "./bostan-identity-audit.mjs";
@@ -395,4 +396,125 @@ test("rejects PE executables whose e_lfanew offset lacks a real PE signature", (
   const report = scanBostanIdentityCheckout(root);
   assert.equal(report.coverageComplete, false);
   assert.deepEqual(report.coverageGaps, [{ path: "spoofed.exe", code: "BINARY_INVALID_HEADER" }]);
+});
+
+test("scans safe tracked 120000 git symlinks inside checkout while failing closed on unsafe, replaced, dangling, or explicitly requested symlinks", (t) => {
+  const root = artifactCheckout(t);
+  fs.mkdirSync(path.join(root, "skills", "paperclip"), { recursive: true });
+  fs.writeFileSync(path.join(root, "skills", "paperclip", "SKILL.md"), "# Skill\n");
+  fs.mkdirSync(path.join(root, ".claude", "skills"), { recursive: true });
+  fs.writeFileSync(path.join(root, "regular.ts"), "export const ok = true;\n");
+  execFileSync("git", ["add", "skills/paperclip/SKILL.md", "regular.ts"], { cwd: root });
+
+  const addGitSymlink = (repoPath, target) => {
+    const oid = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: root,
+      input: target,
+      encoding: "utf8",
+    }).trim();
+    execFileSync("git", ["update-index", "--add", "--cacheinfo", `120000,${oid},${repoPath}`], { cwd: root });
+  };
+  addGitSymlink(".claude/skills/paperclip", "../../skills/paperclip");
+  addGitSymlink(".claude/skills/escape", "../../../outside/secret");
+  addGitSymlink(".claude/skills/abs", "/etc/passwd");
+  addGitSymlink(".claude/skills/dangling", "../../skills/missing");
+
+  const symlinkTargets = new Map([
+    [path.resolve(root, ".claude/skills/paperclip"), "../../skills/paperclip"],
+    [path.resolve(root, ".claude/skills/escape"), "../../../outside/secret"],
+    [path.resolve(root, ".claude/skills/abs"), "/etc/passwd"],
+    [path.resolve(root, ".claude/skills/dangling"), "../../skills/missing"],
+    [path.resolve(root, "regular.ts"), "skills/paperclip/SKILL.md"],
+  ]);
+  const makeSyntheticFsOps = (extraTargets = new Map()) => {
+    const targets = new Map([...symlinkTargets, ...extraTargets]);
+    return {
+      lstatSync(p) {
+        if (targets.has(path.resolve(p))) {
+          return { isSymbolicLink: () => true, isFile: () => false, size: 0 };
+        }
+        return fs.lstatSync(p);
+      },
+      readlinkSync(p) {
+        const target = targets.get(path.resolve(p));
+        if (target === undefined) return fs.readlinkSync(p, "utf8");
+        return target;
+      },
+      realpathSync(p) {
+        const resolved = path.resolve(p);
+        if (resolved === path.resolve(root, ".claude/skills/missing")) {
+          const err = new Error("ENOENT");
+          err.code = "ENOENT";
+          throw err;
+        }
+        if (resolved === path.resolve(root, "skills/missing")) {
+          const err = new Error("ENOENT");
+          err.code = "ENOENT";
+          throw err;
+        }
+        if (!resolved.startsWith(path.resolve(root))) return resolved;
+        if (fs.existsSync(resolved)) return fs.realpathSync(resolved);
+        return resolved;
+      },
+      readFileSync: fs.readFileSync,
+    };
+  };
+
+  // Escaping, absolute, dangling, and regular-file-replaced symlinks all fail closed.
+  const fullReport = scanBostanIdentityCheckout(root, [], { fsOps: makeSyntheticFsOps() });
+  assert.equal(fullReport.symlinkFileCount, 5);
+  assert.equal(fullReport.coverageComplete, false);
+  assert.deepEqual(
+    fullReport.coverageGaps.map((g) => g.path).sort(),
+    [".claude/skills/abs", ".claude/skills/dangling", ".claude/skills/escape", "regular.ts"],
+  );
+  assert.equal(
+    fullReport.findings.some((f) => f.path === ".claude/skills/paperclip" && f.source === "content" && f.token === "paperclip"),
+    true,
+  );
+
+  // An in-repo tracked 120000 symlink on its own passes with coverageComplete=true when unsafe links are absent.
+  execFileSync("git", ["rm", "--cached", "-f", ".claude/skills/escape", ".claude/skills/abs", ".claude/skills/dangling", "regular.ts"], { cwd: root });
+  fs.rmSync(path.join(root, "regular.ts"));
+  const safeReport = scanBostanIdentityCheckout(root, [], { fsOps: makeSyntheticFsOps(new Map()) });
+  assert.equal(safeReport.symlinkFileCount, 1);
+  assert.equal(safeReport.coverageComplete, true);
+  assert.deepEqual(safeReport.coverageGaps, []);
+  assert.equal(safeReport.findings.filter((f) => f.path === ".claude/skills/paperclip").length, 2);
+
+  // Explicitly requested artifact symlinks are never silently accepted.
+  const explicitReport = scanBostanIdentityCheckout(root, [".claude/skills/paperclip"], { fsOps: makeSyntheticFsOps(new Map()) });
+  assert.equal(explicitReport.coverageComplete, false);
+  assert.deepEqual(explicitReport.scanErrors, [{ path: ".claude/skills/paperclip", code: "SYMLINK_NOT_FOLLOWED" }]);
+
+  // Direct Windows backslash/drive prefix defense in readSafeTrackedSymlinkTarget.
+  assert.equal(
+    readSafeTrackedSymlinkTarget(path.join(root, ".claude/skills/paperclip"), fs.realpathSync(root), {
+      realpathSync: fs.realpathSync,
+      readlinkSync: () => "\\\\server\\share\\file",
+    }),
+    null,
+  );
+});
+
+test("scans real OS relative tracked symlinks when platform permits creating symlinks", (t) => {
+  const root = artifactCheckout(t);
+  fs.mkdirSync(path.join(root, "skills", "target"), { recursive: true });
+  fs.writeFileSync(path.join(root, "skills", "target", "SKILL.md"), "# Safe\n");
+  fs.mkdirSync(path.join(root, ".claude", "skills"), { recursive: true });
+  const linkPath = path.join(root, ".claude", "skills", "linked-skill");
+  try {
+    fs.symlinkSync("../../skills/target", linkPath, "dir");
+  } catch (err) {
+    if (process.platform === "win32" && err?.code === "EPERM") {
+      t.skip("Windows user lacks SeCreateSymbolicLinkPrivilege for OS directory symlinks");
+      return;
+    }
+    throw err;
+  }
+  execFileSync("git", ["add", "skills/target/SKILL.md", ".claude/skills/linked-skill"], { cwd: root });
+  const report = scanBostanIdentityCheckout(root);
+  assert.equal(report.symlinkFileCount, 1);
+  assert.equal(report.coverageComplete, true);
+  assert.deepEqual(report.coverageGaps, []);
 });

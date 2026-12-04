@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanBostanIdentityAsar } from "./bostan-identity-asar.mjs";
@@ -423,13 +423,51 @@ export function readBostanIdentityExceptions(root) {
   return parsed.exceptions;
 }
 
-export function scanBostanIdentityCheckout(root, extraPaths = []) {
+const DEFAULT_FS_OPS = {
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+};
+
+function isSubpathOrEqual(baseDir, candidate) {
+  const relative = path.relative(baseDir, candidate);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+export function readSafeTrackedSymlinkTarget(absolutePath, canonicalRoot, fsOps = DEFAULT_FS_OPS) {
+  try {
+    const canonicalParent = fsOps.realpathSync(path.dirname(absolutePath));
+    if (!isSubpathOrEqual(canonicalRoot, canonicalParent)) return null;
+    const rawTarget = fsOps.readlinkSync(absolutePath, "utf8");
+    if (!rawTarget || rawTarget.includes("\0") || path.isAbsolute(rawTarget) || rawTarget.startsWith("\\") || /^[A-Za-z]:/.test(rawTarget)) {
+      return null;
+    }
+    const lexicalTarget = path.resolve(canonicalParent, rawTarget);
+    if (!isSubpathOrEqual(canonicalRoot, lexicalTarget)) return null;
+    const canonicalTarget = fsOps.realpathSync(lexicalTarget);
+    if (!isSubpathOrEqual(canonicalRoot, canonicalTarget)) return null;
+    return rawTarget;
+  } catch {
+    return null;
+  }
+}
+
+export function scanBostanIdentityCheckout(root, extraPaths = [], { fsOps = DEFAULT_FS_OPS } = {}) {
   const checkoutRoot = path.resolve(root);
-  const tracked = execFileSync("git", ["ls-files", "-z"], {
+  const canonicalRoot = fsOps.realpathSync(checkoutRoot);
+  const trackedEntries = execFileSync("git", ["ls-files", "-z", "-s"], {
     cwd: checkoutRoot,
     encoding: "buffer",
     maxBuffer: 32 * 1024 * 1024,
-  }).toString("utf8").split("\0").filter(Boolean);
+  }).toString("utf8").split("\0").filter(Boolean).map((entry) => {
+    const tabIndex = entry.indexOf("\t");
+    const mode = entry.slice(0, entry.indexOf(" "));
+    const pathname = tabIndex === -1 ? entry : entry.slice(tabIndex + 1);
+    return { mode, pathname };
+  });
+  const tracked = trackedEntries.map((entry) => entry.pathname);
+  const trackedSymlinkModes = new Set(trackedEntries.filter((entry) => entry.mode === "120000").map((entry) => path.resolve(checkoutRoot, entry.pathname)));
   const trackedAbsolutePaths = new Set(tracked.map((entry) => path.resolve(checkoutRoot, entry)));
   const requestedPaths = new Set(extraPaths.map((entry) => path.resolve(checkoutRoot, entry)));
   const extras = [...new Set(extraPaths.map((entry) => path.resolve(checkoutRoot, entry)))]
@@ -537,9 +575,16 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
   const scanFile = (absolutePath, pathname, explicitlyRequested) => {
     addPathFindings(pathname);
     try {
-      const stat = lstatSync(absolutePath);
+      const stat = fsOps.lstatSync(absolutePath);
       if (stat.isSymbolicLink()) {
         report.symlinkFileCount += 1;
+        const trackedSymlinkTarget = !explicitlyRequested && trackedSymlinkModes.has(absolutePath)
+          ? readSafeTrackedSymlinkTarget(absolutePath, canonicalRoot, fsOps)
+          : null;
+        if (trackedSymlinkTarget !== null) {
+          emitContentFindings(pathname, trackedSymlinkTarget, undefined, "content");
+          return;
+        }
         recordCoverageGap(pathname, "SYMLINK_NOT_FOLLOWED");
         if (explicitlyRequested) recordScanError(pathname, "SYMLINK_NOT_FOLLOWED");
         return;
@@ -591,7 +636,7 @@ export function scanBostanIdentityCheckout(root, extraPaths = []) {
         recordCoverageGap(pathname, "OVERSIZED_SKIPPED");
         return;
       }
-      scanContents(pathname, readFileSync(absolutePath));
+      scanContents(pathname, fsOps.readFileSync(absolutePath));
     } catch (error) {
       recordScanError(pathname, safeFsCode(error));
     }
