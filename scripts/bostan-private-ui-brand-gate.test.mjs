@@ -406,3 +406,9 @@ test("refuses event handlers and linked attributes even on allowed SVG elements"
       issue.includes("executable, linked or base URI")), fragment);
   }
 });
+
+test("refuses scripts after unquoted attribute containing a quote and comment text", () => {
+  const source = fixture();
+  source["ui/index.html"] += '<img data-x=a" data-y="><!--"><script src="https://external.example.invalid/x.js"></script><!--">';
+  assert.ok(auditBostanUiBrandSnapshot(source).some(issue => issue.includes("remote script or link")));
+});

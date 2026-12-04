@@ -54,13 +54,19 @@ export function auditBostanStatusSvgSource(svg) {
   return issues;
 }
 
-/** Parse HTML opening tags and their attributes without matching text inside quoted attribute values. */
+/** Parse HTML opening tags and attributes in one pass so comments inside quotes or quotes inside unquoted attributes cannot spoof comment boundaries. */
 function parseHtmlOpeningTags(html) {
   const tags = [];
   let i = 0;
   while (i < html.length) {
     const lt = html.indexOf("<", i);
     if (lt < 0) break;
+    if (html.startsWith("<!--", lt)) {
+      const commentEnd = html.indexOf("-->", lt + 4);
+      if (commentEnd < 0) break;
+      i = commentEnd + 3;
+      continue;
+    }
     const nameMatch = /^<([a-z][a-z0-9:_-]*)(?=[\s/>])/i.exec(html.slice(lt));
     if (!nameMatch) {
       i = lt + 1;
@@ -75,8 +81,8 @@ function parseHtmlOpeningTags(html) {
         pos++;
         break;
       }
-      const attrMatch = /^([^\s=/>]+)[\s]*(?:=[\s]*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/.exec(html.slice(pos));
-      if (!attrMatch) {
+      const attrMatch = /^([^\s=/>]+)[\s]*(?:=[\s]*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/.exec(html.slice(pos));
+      if (!attrMatch || attrMatch[0].length === 0) {
         pos++;
         continue;
       }
@@ -138,9 +144,6 @@ export function auditBostanUiBrandSnapshot(files) {
   // HTML character references are resolved by browsers before resource loading.
   // This source admission does not replace browser network qualification.
   if (typeof index === "string") {
-    // Preserve comment-looking text inside quoted tag attributes; only strip actual comments.
-    const html = index.replace(/(<[a-z][^>"\']*(?:"[^"]*"|\'[^\']*\'|[^>"\']*)*>)|<!--[\s\S]*?-->/gi,
-      (match, tag) => tag ?? "");
     const decodeReferences = value => value
       .replace(/&#(?:x([0-9a-f]+)|([0-9]+));?/gi, (match, hex, dec) => {
         const point = Number.parseInt(hex ?? dec, hex ? 16 : 10);
@@ -152,7 +155,7 @@ export function auditBostanUiBrandSnapshot(files) {
     // Inline CSS can fetch fonts, backgrounds and imports without script/link tags.
     // This minimal shell needs no inline stylesheet; refuse both forms rather
     // than attempting to parse CSS escapes or nested url() expressions.
-    const openingTags = parseHtmlOpeningTags(html);
+    const openingTags = parseHtmlOpeningTags(index);
     if (openingTags.some(tag => tag.name === "style" || tag.attrs.some(attr => attr.name === "style"))) {
       issues.push("HTML shell must not contain inline CSS with unreviewed network access");
     }
