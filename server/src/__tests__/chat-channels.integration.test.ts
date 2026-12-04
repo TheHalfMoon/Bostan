@@ -7327,7 +7327,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
       assignedAgentName: "Maya",
       status: "draft",
       allowUnlinkedPeople: false,
-      setup: { command: "/maya", slackApp: { appName: "maya-paperclip", botName: "maya", command: "/maya" } },
+      setup: { command: "/maya", slackApp: { appName: "maya-bostan", botName: "maya", command: "/maya" } },
     });
     const createdCommand = createResponse.body.setup.command as string;
     const [connection] = await readToolConnectionsById(createResponse.body.connectionId);
@@ -42581,7 +42581,7 @@ describeEmbeddedPostgres("chat channel control-plane integration", () => {
         await vi.waitFor(() =>
           expect(channel.postEphemeral).toHaveBeenCalledWith(
             modalUser.userId,
-            "Bostan could not open this form. Try the action again or open the linked Paperclip task.",
+            "Bostan could not open this form. Try the action again or open the linked Bostan task.",
             { fallbackToDM: false },
           ),
         );

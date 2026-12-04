@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   discoverLegacyPaperclipInstallation,
   migrateLegacyPaperclipToBostan,
@@ -10,6 +10,8 @@ import {
 import { migrateCommand } from "../commands/migrate.js";
 
 const tempDirs: string[] = [];
+const INSTANCE_ENV_KEYS = ["BOSTAN_INSTANCE_ID", "PAPERCLIP_INSTANCE_ID"] as const;
+let savedInstanceEnv: Partial<Record<(typeof INSTANCE_ENV_KEYS)[number], string | undefined>> = {};
 
 function createTempHome(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bostan-legacy-migration-"));
@@ -17,7 +19,20 @@ function createTempHome(): string {
   return dir;
 }
 
+beforeEach(() => {
+  savedInstanceEnv = {};
+  for (const key of INSTANCE_ENV_KEYS) {
+    savedInstanceEnv[key] = process.env[key];
+    delete process.env[key];
+  }
+});
+
 afterEach(() => {
+  for (const key of INSTANCE_ENV_KEYS) {
+    const previous = savedInstanceEnv[key];
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
   vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -145,7 +160,7 @@ describe("legacy Paperclip -> Bostan migration", () => {
     expect(currentConfig.server.port).toBe(3100);
 
     // Rollback restores pre-force config.json and leaves legacy untouched
-    const rollback = rollbackBostanMigration({ userHomeDir: userHome });
+    const rollback = rollbackBostanMigration({ userHomeDir: userHome, instanceId: "default" });
     expect(rollback.rolledBack).toBe(true);
     expect(rollback.restoredFiles).toContain("instances/default/config.json");
     expect(JSON.parse(fs.readFileSync(path.join(targetInstance, "config.json"), "utf8")).server.port).toBe(4200);
@@ -170,7 +185,7 @@ describe("legacy Paperclip -> Bostan migration", () => {
     migrateLegacyPaperclipToBostan({ userHomeDir: userHome, instanceId: "default" });
     expect(fs.existsSync(targetHome)).toBe(true);
 
-    const rolled = rollbackBostanMigration({ userHomeDir: userHome });
+    const rolled = rollbackBostanMigration({ userHomeDir: userHome, instanceId: "default" });
     expect(rolled.removedTargetHome).toBe(true);
     expect(fs.existsSync(targetHome)).toBe(false);
     expect(fs.existsSync(path.join(legacyInstance, "config.json"))).toBe(true);
@@ -326,12 +341,16 @@ describe("legacy Paperclip -> Bostan migration", () => {
     fs.mkdirSync(outsideDir, { recursive: true });
     fs.writeFileSync(path.join(legacyHome, "instances", "default", "config.json"), JSON.stringify({ server: { port: 3100 } }));
 
-    const result = migrateLegacyPaperclipToBostan({ legacyHomeDir: legacyHome, targetHomeDir: targetHome });
+    const result = migrateLegacyPaperclipToBostan({
+      legacyHomeDir: legacyHome,
+      targetHomeDir: targetHome,
+      instanceId: "default",
+    });
     const raw = JSON.parse(fs.readFileSync(result.receiptPath, "utf8")) as Record<string, unknown>;
     raw.targetInstanceDir = outsideDir;
     fs.writeFileSync(result.receiptPath, JSON.stringify(raw, null, 2));
 
-    expect(() => rollbackBostanMigration({ targetHomeDir: targetHome })).toThrow(
+    expect(() => rollbackBostanMigration({ targetHomeDir: targetHome, instanceId: "default" })).toThrow(
       /targetInstanceDir/,
     );
   });
